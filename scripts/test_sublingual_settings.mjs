@@ -21,6 +21,7 @@ await build({
         export { default as PKParamsPage } from './src/pages/PKParams';
         export { default as TransparencySettings } from './src/pages/TransparencySettings';
         export { default as Forecast } from './src/pages/Forecast';
+        export { default as SublingualFields } from './src/components/dose_form/SublingualFields';
         export * from './logic'; export { TRANSLATIONS } from './src/i18n/translations';`,
         resolveDir: root, loader: 'tsx' },
     outfile: join(tmp, 'settings.mjs'), bundle: true, packages: 'external',
@@ -42,7 +43,8 @@ await build({
                export const adherenceOf = () => ({missRate: 0, jitterSdH: 0});` }));
     } }],
 });
-const { Settings, PKParamsPage, TransparencySettings, Forecast, DEFAULT_PK_PARAMS, TRANSLATIONS } = await import(pathToFileURL(join(tmp, 'settings.mjs')));
+const { Settings, PKParamsPage, TransparencySettings, Forecast, SublingualFields,
+    DEFAULT_PK_PARAMS, TRANSLATIONS, applyPKOverrides, Route, Ester } = await import(pathToFileURL(join(tmp, 'settings.mjs')));
 const t = key => TRANSLATIONS.zh[key] ?? key;
 globalThis.__slT = t;
 after(async () => { cleanup(); dom.window.close(); await rm(tmp, { recursive: true, force: true }); });
@@ -52,20 +54,21 @@ function props(extra = {}) {
         pkParams: null, supplyCount: 0, ...extra };
 }
 
-test('settings offers exactly three models between weight and parameter editing', () => {
+test('settings offers four models with 4hcEXP as an opt-in between weight and parameter editing', () => {
     const initial = { ...DEFAULT_PK_PARAMS, e2_kClear: 0.6 };
     let selected = initial;
     const view = render(React.createElement(Settings, props({ pkParams: initial,
         onSublingualModelChange: value => { selected = { ...DEFAULT_PK_PARAMS, ...selected, sublingualModel: value }; },
     })));
     const group = view.getByRole('radiogroup', { name: t('settings.sublingual_model') });
-    assert.deepEqual(view.getAllByRole('radio').map(o => o.value), ['legacy', 'new', 'metabolite']);
+    assert.deepEqual(view.getAllByRole('radio').map(o => o.value), ['legacy', 'new', 'metabolite', '4hcEXP']);
     assert.equal(view.getByRole('radio', { checked: true }).value, 'metabolite');
+    assert.ok(view.getByText(t('settings.sublingual_model.4hcEXP_desc')));
     const weight = view.getByRole('button', { name: /体重.*70 kg/ });
     const params = view.getByRole('button', { name: /编辑参数/ });
     assert.ok(weight.compareDocumentPosition(group) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
     assert.ok(group.compareDocumentPosition(params) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
-    for (const value of ['legacy', 'new', 'metabolite']) {
+    for (const value of ['legacy', 'new', 'metabolite', '4hcEXP']) {
         fireEvent.click(view.getByRole('radio', { name: t(`settings.sublingual_model.${value}`) }));
         assert.equal(selected.sublingualModel, value);
         assert.equal(selected.e2_kClear, 0.6);
@@ -112,8 +115,8 @@ test('transparency distinguishes a failed request from zero counts and can retry
 test('every language supplies the complete model selector without legacy route names', () => {
     assert.equal(TRANSLATIONS.tr['settings.sublingual_model'], 'Dil altı modeli');
     for (const [lang, pack] of Object.entries(TRANSLATIONS)) {
-        for (const key of ['settings.sublingual_model', 'settings.sublingual_model_desc',
-            ...['legacy', 'new', 'metabolite'].map(m => `settings.sublingual_model.${m}`)]) {
+        for (const key of ['settings.sublingual_model', 'settings.sublingual_model_desc', 'settings.sublingual_model.4hcEXP_desc', 'sl.4hcEXP_note',
+            ...['legacy', 'new', 'metabolite', '4hcEXP'].map(m => `settings.sublingual_model.${m}`)]) {
             assert.ok(pack[key]?.length > 1, `${lang}: missing ${key}`);
         }
         if (pack['route.sublingualNew']) assert.equal(pack['route.sublingualNew'], pack['route.sublingual']);
@@ -126,9 +129,9 @@ test('saving numeric edits preserves a model changed by sync while the editor is
     const view = render(React.createElement(PKParamsPage, { ...base,
         pkParams: { ...DEFAULT_PK_PARAMS, sublingualModel: 'legacy', e2_kClear: 0.6 } }));
     view.rerender(React.createElement(PKParamsPage, { ...base,
-        pkParams: { ...DEFAULT_PK_PARAMS, sublingualModel: 'new' } }));
+        pkParams: { ...DEFAULT_PK_PARAMS, sublingualModel: '4hcEXP' } }));
     fireEvent.click(view.getByRole('button', { name: t('btn.save') }));
-    assert.equal(saved.sublingualModel, 'new');
+    assert.equal(saved.sublingualModel, '4hcEXP');
     assert.equal(saved.e2_kClear, 0.6, 'numeric draft must survive the incoming model change');
     cleanup();
 });
@@ -143,7 +146,7 @@ test('a cloud-synced model change invalidates the current and scenario forecast 
     await waitFor(() => assert.equal(globalThis.__forecastCalls.plan, 1));
     assert.equal(globalThis.__forecastCalls.current, 1);
     view.rerender(React.createElement(Forecast, { ...base,
-        pkParams: { ...DEFAULT_PK_PARAMS, sublingualModel: 'metabolite' } }));
+        pkParams: { ...DEFAULT_PK_PARAMS, sublingualModel: '4hcEXP' } }));
     await waitFor(() => assert.equal(globalThis.__forecastCalls.plan, 2));
     assert.equal(globalThis.__forecastCalls.current, 2);
     cleanup();
@@ -166,4 +169,34 @@ test('worker accepts historical sublingual shares and persists only the canonica
     assert.equal(raw.events[0].route, 'sublingualNew');
     assert.deepEqual(sanitizeShareSnapshot(result.snapshot).snapshot, result.snapshot);
     assert.match(sanitizeShareSnapshot({ ...raw, events: [{ ...event, route: 'unknown-route' }] }).error, /route/);
+});
+
+test('sublingual dose fields display model-specific notes for 4hcEXP and metabolite', () => {
+    const baseProps = {
+        ester: Ester.EV, rawDose: '2', e2Dose: '1.528',
+        onRawChange() {}, onE2Change() {},
+        slTier: 2, setSlTier() {}, useCustomTheta: false, setUseCustomTheta() {},
+        customHoldInput: '10', setCustomHoldInput() {}, customHoldValue: 10, setCustomHoldValue() {},
+        thetaFromHold: () => 0.11, route: Route.sublingual,
+    };
+    try {
+        applyPKOverrides({ ...DEFAULT_PK_PARAMS, sublingualModel: '4hcEXP' });
+        const v4 = render(React.createElement(SublingualFields, baseProps));
+        assert.ok(v4.getByText(t('sl.4hcEXP_note')));
+        assert.ok(v4.getByText(t('sl.new_ev_note')));
+        cleanup();
+
+        applyPKOverrides({ ...DEFAULT_PK_PARAMS, sublingualModel: 'metabolite' });
+        const vm = render(React.createElement(SublingualFields, baseProps));
+        assert.ok(vm.getByText(t('sl.metabolite_note')));
+        cleanup();
+
+        applyPKOverrides({ ...DEFAULT_PK_PARAMS, sublingualModel: 'legacy' });
+        const vl = render(React.createElement(SublingualFields, baseProps));
+        assert.equal(vl.queryByRole('note'), null);
+        cleanup();
+    } finally {
+        applyPKOverrides(null);
+        cleanup();
+    }
 });

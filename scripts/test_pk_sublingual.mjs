@@ -12,11 +12,14 @@ async function load(source, extra = '') {
 }
 const source = await readFile(new URL('../logic.ts', import.meta.url), 'utf8');
 const pk = await load(source, `\nexport { PrecomputedEventModel, resolveParams, computeMaxLifetimeH };
-export * from './src/pk/estradiolMetabolites';`);
+export * from './src/pk/estradiolMetabolites';
+export * from './src/pk/estradiol4cExp';`);
 const { Route, Ester, ExtraKey, DEFAULT_PK_PARAMS, SL_TIER_ORDER, SublingualTierParams,
     applyPKOverrides, getBioavailabilityMultiplier, getToE2Factor, getActivePKParams, sanitizePKParams,
     PrecomputedEventModel, resolveParams, computeMaxLifetimeH, runSimulation, runSimulationWithParams,
-    getEstrogenMetaboliteProfile: profile, swallowedEstrogenInput, estrogenAbsorptionKernel } = pk;
+    getEstrogenMetaboliteProfile: profile, swallowedEstrogenInput, estrogenAbsorptionKernel,
+    getEstrogen4cExpProfile: profile4c, sublingual4cExpMucosalFraction, sequentialAbsorptionKernel,
+    ESTROGEN_4C_EXP_PARAMS } = pk;
 const start = Date.UTC(2026, 9, 27, 4) / 3_600_000;
 const realNow = Date.now;
 Date.now = () => start * 3_600_000;
@@ -374,8 +377,143 @@ test('all seven language packs disclose uncertain return priors; controls have l
     const { code } = await transform(translations, { loader: 'ts', format: 'esm', target: 'es2022' });
     const { TRANSLATIONS: tr } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
     for (const lang of ['zh', 'en', 'zh-TW', 'yue', 'ja', 'ko', 'tr']) {
-        for (const key of ['sl.new_model_note', 'sl.new_ev_note', 'sl.metabolite_note']) assert.ok(tr[lang][key]?.length > 20, `${lang}/${key}`);
+        for (const key of ['sl.new_model_note', 'sl.new_ev_note', 'sl.metabolite_note', 'sl.4hcEXP_note']) assert.ok(tr[lang][key]?.length > 20, `${lang}/${key}`);
         for (const key of ['pk.e2_recycle_strength', 'pk.e2_sulfate_halfLifeH'])
             assert.ok((tr[lang][key] || (lang === 'yue' && tr['zh-TW'][key]))?.length > 3, `${lang}/${key}`);
     }
+});
+
+// --- Independent verification of 4hcEXP (4-compartment physiological model) ---
+function generator4c(ester, theta, p = DEFAULT_PK_PARAMS) {
+    const c = ESTROGEN_4C_EXP_PARAMS;
+    const cl = c.clBasePerKg * (p.e2_kClear / c.defaultE2Clear);
+    const kel = cl / c.vcPerKg, kcp = c.qPerKg / c.vcPerKg, kpc = c.qPerKg / c.vpPerKg;
+    const s = p.e2_recycle_strength, ks = Math.LN2 / p.e2_sulfate_halfLifeH;
+    const f = p.e2_oral_bio, rem = 1 - f;
+    const isEV = ester === Ester.EV;
+    const kaF = isEV ? c.kaFastEV : c.kaFastE2;
+    // 8 states: [fast1, fast2(EV), gut1, gut2, A2p, A2c, A1, AS]
+    return [
+        [-kaF, 0, 0, 0, 0, 0, 0, 0],
+        [isEV ? kaF : 0, -c.kHydEV, 0, 0, 0, 0, 0, 0],
+        [0, 0, -c.kLagGut, 0, 0, 0, 0, 0],
+        [0, 0, c.kLagGut, -c.kaGut, 0, 0, 0, 0],
+        [0, 0, 0, 0, -kpc, kcp, 0, 0],
+        [isEV ? 0 : kaF, isEV ? c.kHydEV : 0, 0, f * c.kaGut, kpc, -(kel + kcp), 0.06 * Math.LN2 * s, 0],
+        [0, 0, 0, 0.1 * rem * c.kaGut, 0, 0.5 * kel, -Math.LN2, 0.21 * ks * s],
+        [0, 0, 0, 0.5 * rem * c.kaGut, 0, 0, 0.54 * Math.LN2, -ks],
+    ];
+}
+function reference4c(t, e, p = DEFAULT_PK_PARAMS) {
+    if (!(t > 0)) return 0;
+    const theta = e.extras[ExtraKey.sublingualTheta] ?? 0.11;
+    const fMuc = sublingual4cExpMucosalFraction(theta);
+    const dose = e.doseMG * getToE2Factor(e.ester);
+    const g = generator4c(e.ester, theta, p);
+    const x = propagate(g, [fMuc * dose, 0, (1 - fMuc) * dose, 0, 0, 0, 0, 0], t);
+    return x[5] * (ESTROGEN_4C_EXP_PARAMS.vRefPerKg / ESTROGEN_4C_EXP_PARAMS.vcPerKg);
+}
+
+for (const ester of [Ester.E2, Ester.EV]) {
+    test(`4hcEXP ${ester}: 4-compartment spectral + sequential kernels match 8-state matrix exponential`, () => {
+        for (const ke of [0.001, 0.15, 0.41, 1.8, 5]) for (const s of [0, 1e-12, 1, 3]) for (const half of [4, 12, 36]) {
+            const p = { ...DEFAULT_PK_PARAMS, sublingualModel: '4hcEXP', e2_kClear: ke, e2_recycle_strength: s, e2_sulfate_halfLifeH: half };
+            applyPKOverrides(p);
+            for (const theta of [0, 0.11, 1]) {
+                const e = event(ester, theta), m = model(e);
+                for (const t of [1 / 60, 0.5, 2, 8, 24]) {
+                    close(m.amount(start + t), reference4c(t, e, p), `4hcEXP/${ester}/${ke}/${s}/${half}/${theta}/${t}`, 2e-8, 1e-11);
+                }
+            }
+        }
+        applyPKOverrides(null);
+    });
+
+    test(`4hcEXP ${ester}: independent RK4 conserves molar balance; AUC matches linear inverse`, () => {
+        const p = { ...DEFAULT_PK_PARAMS, sublingualModel: '4hcEXP' };
+        applyPKOverrides(p);
+        const theta = 0.11, fMuc = sublingual4cExpMucosalFraction(theta), dose = 2 * getToE2Factor(ester);
+        const base = generator4c(ester, theta, p);
+        const g = [...base.map(row => [...row, 0]), Array(9).fill(0)];
+        for (let j = 0; j < 8; j++) g[8][j] = -base.reduce((sum, row) => sum + row[j], 0);
+        let x = [fMuc * dose, 0, (1 - fMuc) * dose, 0, 0, 0, 0, 0, 0];
+        const h = 0.005;
+        for (let step = 1; step <= 19200; step++) {
+            const k1 = multiply(g, x), k2 = multiply(g, x.map((v, i) => v + h * k1[i] / 2));
+            const k3 = multiply(g, x.map((v, i) => v + h * k2[i] / 2)), k4 = multiply(g, x.map((v, i) => v + h * k3[i]));
+            x = x.map((v, i) => v + h / 6 * (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i]));
+            if (step % 3200 === 0) {
+                close(x.reduce((sum, v) => sum + v, 0), dose, '4hcEXP molar balance', 1e-10);
+                assert.ok(x.every(v => v >= -1e-15));
+                close(x[5] * (ESTROGEN_4C_EXP_PARAMS.vRefPerKg / ESTROGEN_4C_EXP_PARAMS.vcPerKg),
+                    reference4c(step * h, event(ester, theta, 2)), '4hcEXP RK4 vs uniformization', 1e-8, 1e-11);
+            }
+        }
+        const m = model(event(ester, theta, 2));
+        const prof = profile4c(p.e2_kClear, p.e2_recycle_strength, p.e2_sulfate_halfLifeH);
+        const slowInput = swallowedEstrogenInput(p.e2_oral_bio, dose * (1 - fMuc));
+        const expectedAuc = prof.integratedCentralE2(dose * fMuc, slowInput);
+        const linearSolveAuc = solve(base.map(row => row.map(v => -v)), [fMuc * dose, 0, (1 - fMuc) * dose, 0, 0, 0, 0, 0])[5]
+            * (ESTROGEN_4C_EXP_PARAMS.vRefPerKg / ESTROGEN_4C_EXP_PARAMS.vcPerKg);
+        close(expectedAuc, linearSolveAuc, '4hcEXP integratedCentralE2 vs -G^-1', 1e-9);
+        close(simpson(t => m.amount(start + t)), expectedAuc, '4hcEXP numerical AUC', 3e-7);
+        applyPKOverrides(null);
+    });
+}
+
+test('4hcEXP sequentialAbsorptionKernel handles all coincident-rate limits cleanly', () => {
+    for (const base of [0.24, 0.65, 2.2]) {
+        for (const [k1, k2, lam] of [
+            [base, base, base],
+            [base, base * (1 + 1e-12), base * (1 - 1e-12)],
+            [base, base, 0.05],
+            [0.05, base, base * (1 + 1e-12)],
+            [base, 4.2, base * (1 + 1e-12)],
+        ]) {
+            const g = [
+                [-k1, 0, 0],
+                [k1, -k2, 0],
+                [0, k2, -lam],
+            ];
+            for (const t of [1e-6, 0.05, 0.5, 4, 48]) {
+                const actual = sequentialAbsorptionKernel(t, k1, k2, lam);
+                const expected = propagate(g, [1, 0, 0], t)[2];
+                close(actual, expected, `seq(${k1},${k2},${lam},${t})`, 1e-8, 1e-12);
+            }
+        }
+    }
+});
+
+test('4hcEXP produces realistic clinical shape, saturating hold uptake, and E2/EV relationship', () => {
+    applyPKOverrides({ ...DEFAULT_PK_PARAMS, sublingualModel: '4hcEXP' });
+    const e2 = model(event(Ester.E2, 0.11, 1)), evEq = model(event(Ester.EV, 0.11, 356.50 / 272.38));
+    const cE2 = metrics(t => e2.amount(start + t)), cEV = metrics(t => evEq.amount(start + t));
+    // Early mucosal spike (< 1h for E2) followed by steep alpha-redistribution drop (>= 40% by 2h)
+    assert.ok(cE2.tmax > 0.25 && cE2.tmax < 0.75, JSON.stringify(cE2));
+    assert.ok(pgMl(e2.amount(start + 2)) <= cE2.cmax * 0.55, '2h must drop steeply after peak');
+    assert.ok(cE2.c8 < cE2.cmax * 0.25, JSON.stringify(cE2));
+    // EV peaks slightly later & lower than equimolar E2, while converging to the exact same 24h swallowed/metabolite tail
+    assert.ok(cEV.tmax > cE2.tmax && cEV.cmax < cE2.cmax, JSON.stringify({ cE2, cEV }));
+    close(cEV.c24, cE2.c24, 'equimolar EV vs E2 24h tail', 0.02);
+    // Mucosal split saturates monotonically with bounded ceiling
+    assert.equal(sublingual4cExpMucosalFraction(0), 0);
+    assert.ok(sublingual4cExpMucosalFraction(0.11) < sublingual4cExpMucosalFraction(0.18));
+    assert.ok(sublingual4cExpMucosalFraction(0.81) < ESTROGEN_4C_EXP_PARAMS.fMaxMuc);
+    // 4th selectable model adds a distinct 4th trace while preserving 3 legacy models & oral
+    const e = event();
+    const traces = ['legacy', 'new', 'metabolite', '4hcEXP'].map(sublingualModel => {
+        applyPKOverrides({ ...DEFAULT_PK_PARAMS, sublingualModel });
+        return model(e).amount(start + 1);
+    });
+    assert.equal(new Set(traces).size, 4);
+    const oralDefault = (applyPKOverrides(null), model(event(Ester.E2, 0, 2, Route.oral)).amount(start + 4));
+    const oralUnder4hc = (applyPKOverrides({ ...DEFAULT_PK_PARAMS, sublingualModel: '4hcEXP' }), model(event(Ester.E2, 0, 2, Route.oral)).amount(start + 4));
+    close(oralUnder4hc, oralDefault, 'oral calculation must not change under 4hcEXP');
+    // Simulation peri-peak dense sampling + sanitization + temporary override restoration
+    const sim = runSimulation([e], 70);
+    assert.ok(sim.timeH.includes(start + 0.375));
+    assert.equal(sanitizePKParams({ sublingualModel: '4hcEXP' }).sublingualModel, '4hcEXP');
+    runSimulationWithParams([e], 70, { ...DEFAULT_PK_PARAMS, sublingualModel: '4hcEXP', e2_kClear: 0.82 });
+    assert.equal(getActivePKParams().sublingualModel, '4hcEXP');
+    applyPKOverrides(null);
 });

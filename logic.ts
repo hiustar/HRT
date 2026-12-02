@@ -4,6 +4,12 @@ import {
     type EstrogenAmounts,
     type EstrogenMetaboliteProfile,
 } from './src/pk/estradiolMetabolites';
+import {
+    ESTROGEN_4C_EXP_PARAMS,
+    getEstrogen4cExpProfile,
+    sublingual4cExpMucosalFraction,
+    type Estrogen4cExpProfile,
+} from './src/pk/estradiol4cExp';
 
 // --- Types & Enums ---
 
@@ -30,7 +36,7 @@ export function normalizeSublingualRecord<T>(record: T): T {
     return record;
 }
 
-export const SUBLINGUAL_MODELS = ['legacy', 'new', 'metabolite'] as const;
+export const SUBLINGUAL_MODELS = ['legacy', 'new', 'metabolite', '4hcEXP'] as const;
 export type SublingualModel = typeof SUBLINGUAL_MODELS[number];
 export function normalizeSublingualModel(raw: unknown): SublingualModel {
     return SUBLINGUAL_MODELS.includes(raw as SublingualModel) ? raw as SublingualModel : 'metabolite';
@@ -1347,7 +1353,12 @@ export function getBioavailabilityMultiplier(
             return _activePKParams.e2_oral_bio * mwFactor;
         case Route.sublingual: {
             const theta = _getSublingualNewTheta(extras);
-            const fastFraction = getActiveSublingualModel() === 'legacy' ? 1 : SublingualNewPK.effectiveFastFraction;
+            const model = getActiveSublingualModel();
+            if (model === '4hcEXP') {
+                const fMuc = sublingual4cExpMucosalFraction(theta);
+                return (fMuc + (1 - fMuc) * _activePKParams.e2_oral_bio) * mwFactor;
+            }
+            const fastFraction = model === 'legacy' ? 1 : SublingualNewPK.effectiveFastFraction;
             return (theta * fastFraction + (1 - theta) * _activePKParams.e2_oral_bio) * mwFactor;
         }
         case Route.gel: {
@@ -1379,6 +1390,7 @@ interface PKParams {
     k3_slow?: number; // Original new-SL branch used its own effective decay.
     // Oral E2/EV and revised SL share this snapshot. Legacy routes stay frozen.
     metabolites?: EstrogenMetaboliteProfile;
+    profile4cExp?: Estrogen4cExpProfile;
     oralInput?: EstrogenAmounts; // E2/E1/E1S molar-equivalent input per mg dose
 }
 
@@ -1446,6 +1458,29 @@ function resolveParams(event: DoseEvent): PKParams {
                 return { Frac_fast: theta, k1_fast: OralPK.kAbsSL,
                     k1_slow: _getOralE2AbsorptionRate(event.ester), k2: EsterPK.k2[event.ester] ?? 0,
                     k3: defaultK3, F: theta * F_fast + (1 - theta) * F_slow, rateMGh: 0, F_fast, F_slow };
+            }
+            if (selection === '4hcEXP') {
+                const fMuc = sublingual4cExpMucosalFraction(theta);
+                const F_fast = toE2;
+                const F_slow = _activePKParams.e2_oral_bio * toE2;
+                const F = fMuc * F_fast + (1 - fMuc) * F_slow;
+                return {
+                    Frac_fast: fMuc,
+                    k1_fast: event.ester === Ester.EV ? ESTROGEN_4C_EXP_PARAMS.kaFastEV : ESTROGEN_4C_EXP_PARAMS.kaFastE2,
+                    k1_slow: ESTROGEN_4C_EXP_PARAMS.kaGut,
+                    k2: event.ester === Ester.EV ? ESTROGEN_4C_EXP_PARAMS.kHydEV : 0,
+                    k3: defaultK3,
+                    F,
+                    rateMGh: 0,
+                    F_fast,
+                    F_slow,
+                    profile4cExp: getEstrogen4cExpProfile(
+                        _activePKParams.e2_kClear,
+                        _activePKParams.e2_recycle_strength,
+                        _activePKParams.e2_sulfate_halfLifeH,
+                    ),
+                    oralInput: swallowedEstrogenInput(_activePKParams.e2_oral_bio, toE2),
+                };
             }
             const k1_fast = SublingualNewPK.kAbsFast;
             const k1_slow = selection === 'new' ? 0.25 : _getOralE2AbsorptionRate(event.ester);
@@ -1697,6 +1732,13 @@ class PrecomputedEventModel {
                 }
                 break;
             case Route.sublingual: {
+                if (params.profile4cExp && params.oralInput) {
+                    const fastDose = dose * params.Frac_fast * params.F_fast;
+                    const slowInput = params.oralInput.map(value => value * dose * (1 - params.Frac_fast)) as unknown as EstrogenAmounts;
+                    const sublingual4c = params.profile4cExp.compileSublingualE2(event.ester === Ester.EV, fastDose, slowInput);
+                    this.model = timeH => sublingual4c(timeH - startTime);
+                    break;
+                }
                 if (params.metabolites && params.oralInput) {
                     const profile = params.metabolites;
                     const fast = profile.compileE2(params.k1_fast, [dose * params.Frac_fast * params.F_fast, 0, 0]);
@@ -1786,6 +1828,7 @@ function computeMaxLifetimeH(params: PKParams, route: Route, allEvents: DoseEven
     if (params.k3 > 0) rates.push(params.k3);
     if (params.k3_slow && params.k3_slow > 0) rates.push(params.k3_slow);
     if (params.metabolites) rates.push(...params.metabolites.decayRates);
+    if (params.profile4cExp) rates.push(...params.profile4cExp.decayRates, ESTROGEN_4C_EXP_PARAMS.kLagGut);
 
     if (rates.length === 0) return Infinity;
 
@@ -1794,7 +1837,7 @@ function computeMaxLifetimeH(params: PKParams, route: Route, allEvents: DoseEven
     // and the early fall. Extra numerical headroom covers convolution
     // prefactors; this cutoff is NOT a physiological disappearance time.
     const kMin = Math.min(...rates);
-    const tailExponent = params.metabolites ? Math.log(1e10) : (normalizeRoute(route) === Route.sublingual ? Math.log(1e8) : 13.816);
+    const tailExponent = (params.metabolites || params.profile4cExp) ? Math.log(1e10) : (normalizeRoute(route) === Route.sublingual ? Math.log(1e8) : 13.816);
     return Math.ceil(tailExponent / kMin);
 }
 
@@ -1852,9 +1895,11 @@ export function runSimulation(events: DoseEvent[], bodyWeightKG: number): Simula
     // Offset count is bounded per event; old events still need their local peak.
     const periEventOffsets = [0.25, 0.5, 1, 2, 4, 6, 8, 12, 24, 48];
     const sublingualNewOffsets = [0.125, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 6, 8, 12, 24, 48];
+    const sublingual4hcOffsets = [0.125, 0.25, 0.375, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 6, 8, 12, 24, 48];
+    const activeSlOffsets = getActiveSublingualModel() === '4hcEXP' ? sublingual4hcOffsets : sublingualNewOffsets;
     const periEventTimes: number[] = [];
     for (const pc of precomputed) {
-        const offsets = pc.route === Route.sublingual ? sublingualNewOffsets : periEventOffsets;
+        const offsets = pc.route === Route.sublingual ? activeSlOffsets : periEventOffsets;
         for (const offset of offsets) {
             const t = pc.startTimeH + offset;
             if (t >= startTime && t <= endTime) {

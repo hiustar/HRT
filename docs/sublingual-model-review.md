@@ -9,8 +9,19 @@
 | `legacy` | 旧版 | 保留原旧版舌下内核，包括 EV 原水解步骤。 |
 | `new` | 原新版 | 保留修订前新版的快速吸收系数 2.4/h、快速有效系数 0.28、吞咽吸收 0.25/h、吞咽支路有效衰减 0.12/h。 |
 | `metabolite` | 代谢回流版 | 本文描述的 E2/E1/E1S 网络；未选择时默认此项。 |
+| `4hcEXP` | 4hcEXP 实验版 | 文献校准四室 `[A2p, A2c, A1, AS]`（外周 E2 分布 + 肝肠 E2/E1/E1S 回流 + 饱和黏膜分配 + 胃排空滞后）；其余三种模型保持不变。 |
 
 模型值存入现有 `pkParams.sublingualModel`，随参数备份和云同步；旧备份缺失此字段仍可读取。切换时统一重算已有记录和预测，不更改记录 ID、剂量、时间、theta/tier、编辑时间戳或删除标记。重置数值参数保留模型选择。口服的现有代谢回流计算不随舌下选择改变。
+
+### 2026-12-02 补充：`4hcEXP` 实验四室模型说明
+
+`4hcEXP`（[`src/pk/estradiol4cExp.ts`](../src/pk/estradiol4cExp.ts)）在完全不改变 `legacy`、`new`、`metabolite`（以及口服等其他给药途径）的前提下，作为设置页可选的第四种舌下模型加入，主要改进点来自多篇 E2/EV 药代文献（Kuhl 2005、Kuhnz 1993/1999、White 1998、Ginsburg 1998、Burnier 1981、Price 1997、Pines 1999、Doll 2022、Ruder 1972、Longcope 1985、Düsterberg / Progynova SmPC）：
+
+1. **四室可逆链 `[A2p, A2c, A1, AS]`**：在 `E2 ↔ E1 ↔ E1S` 代谢回流网络基础上显式增加外周快速分布室 `A2p`（`vcPerKg = 0.85` L/kg、`vpPerKg = 1.45` L/kg、`qPerKg = 1.60` L/h/kg、`clBasePerKg = 1.15` L/h/kg，`defaultE2Clear = 0.41`，`vRefPerKg = 2.0`），通过对称 4×4 Jacobi 特征分解精确求解解析指数核，避免传统单室 `V_d` 下早期峰值过冲同时保留晚期组织再分布尾迹。
+2. **饱和黏膜分配与胃肠滞后**：采用 Michaelis-Menten 饱和黏膜分数 `f_muc(theta) = fMaxMuc * theta / (theta + theta50)`（`fMaxMuc = 0.105`、`theta50 = 0.13`，标准档 `theta = 0.11` 对应 `f_muc = 4.81%`），并结合 EV 水解（`kaFastE2 = 2.2/h`、`kaFastEV = 1.9/h`、`kHydEV = 4.2/h`）与吞咽分支胃排空滞后（`kLagGut = 0.65/h`、`kaGut = 0.24/h`）的无相消两阶段核函数。
+3. **70 kg 标准体重数值参考（标准含服档 `theta = 0.11`，等效 1 mg E2）**：
+   - 舌下 E2 1 mg：`Cmax = 262.0 pg/mL`（`Tmax = 26 min`）、`1h = 202.4`、`2h = 130.3`、`4h = 88.2`、`8h = 45.7`、`12h = 22.6`、`24h = 3.68 pg/mL`；`AUC_0-8h = 848`、`AUC_0-24h = 1097 pg·h/mL`。
+   - 舌下 EV 1.309 mg：`Cmax = 223.7 pg/mL`（`Tmax = 50 min`）、`1h = 218.5`、`2h = 149.8`、`4h = 94.4`、`8h = 47.1`、`12h = 22.9`、`24h = 3.69 pg/mL`；`AUC_0-8h = 844`、`AUC_0-24h = 1097 pg·h/mL`。
 
 历史字符串 `sublingualNew` 是兼容读入的别名，在本地加载、导入、云合并、计划、库存、模板、快捷记录和分享读写时转换为 `sublingual`。同一 ID 的不同别名不被视为两条用药记录；不同 ID 的真实记录全部保留。转换是幂等的，不对云端历史 JSON 或加密备份运行破坏性 SQL 迁移，后续保存/导出使用统一名称。开启云同步后，含旧别名的最新快照会安全另存为统一名称，后续同步不重复触发迁移；历史备份继续兼容读取。模型比较不表示三种模型均已完成临床验证。
 

@@ -137,7 +137,7 @@ test('flat historical imports preserve distinct IDs and model backup restores de
     assert.ok(result.current.events.every(e => e.route === 'sublingual'));
     act(() => result.current.mergeImportedData(flat));
     assert.equal(result.current.events.length, 2);
-    for (const sublingualModel of ['legacy', 'new', 'metabolite']) {
+    for (const sublingualModel of ['legacy', 'new', 'metabolite', '4hcEXP']) {
         act(() => result.current.setPkParams({ ...DEFAULT_PK_PARAMS, sublingualModel, e2_kClear: 0.6 }));
         const backup = JSON.parse(JSON.stringify(result.current.buildExportPayload()));
         act(() => result.current.setPkParams({ ...DEFAULT_PK_PARAMS, sublingualModel: 'legacy' }));

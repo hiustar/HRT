@@ -2,7 +2,7 @@
 
 This README explains the algorithms used for each drug/route, key parameters and units, what was tuned, why we tuned it, and how the implementation evolved.
 
-> **2026-10-27 / canary 更新**：§6 已按当前 TypeScript 舌下实现重写；新版模型的研究依据、参数先验、前后对照及限制见 [舌下模型审查](docs/sublingual-model-review.md)。其他章节含历史实现记录，不代表所有参数已获临床验证。
+> **2026-12-02 / canary 更新**：§6 已按当前 TypeScript 舌下实现更新，保留 `legacy` / `new` / `metabolite` 并新增文献校准实验模型 `4hcEXP`（四室模型 + 肝肠代谢回流）；研究依据、参数先验、前后对照及限制见 [舌下模型审查](docs/sublingual-model-review.md)。其他章节含历史实现记录，不代表所有参数已获临床验证。
 
 ---
 
@@ -163,9 +163,8 @@ This README explains the algorithms used for each drug/route, key parameters and
 
 ## 6) 舌下及口服 E2/EV：当前 TypeScript 实现（第二次修订）
 
-舌下记录统一使用 `Route.sublingual`，设置中可选择 `legacy`（旧版）、`new`（原新版）或 `metabolite`（代谢回流版，默认）。历史 `sublingualNew` 自动兼容转换，不改变记录 ID、剂量、时间或吸收参数。代谢回流版与口服 E2/EV 共享
-**E2 ↔ E1 ↔ E1S** 的有效三池网络。完整资料、方程、先验、数值及限制见
-[2026-10-27 舌下模型审查](docs/sublingual-model-review.md)。这是机制启发近似，未完成临床拟合。
+舌下记录统一使用 `Route.sublingual`，设置中可选择 `legacy`（旧版）、`new`（原新版）、`metabolite`（代谢回流版，默认）或 `4hcEXP`（实验四室文献校准版，见 [`src/pk/estradiol4cExp.ts`](src/pk/estradiol4cExp.ts)）。历史 `sublingualNew` 自动兼容转换，不改变记录 ID、剂量、时间或吸收参数。前三种既有模型完全保持不变；`metabolite` 与口服 E2/EV 共享 **E2 ↔ E1 ↔ E1S** 的有效三池网络，而 `4hcEXP` 在舌下使用饱和黏膜分配 `f_muc(theta) = 0.105 * theta / (theta + 0.13)`、胃排空滞后 (`kLagGut = 0.65/h`, `kaGut = 0.24/h`) 与外周 E2 分布室构成的四室 `[A2p, A2c, A1, AS]` 可逆网络。完整资料、方程、先验、数值及限制见
+[2026-10-27 舌下模型审查](docs/sublingual-model-review.md)。这是机制启发近似，未完成群体临床拟合。
 
 ### 6.1 吸收输入与回转
 
@@ -311,7 +310,7 @@ Delta C_E2 = A2 * 1e9 / (2.0 * weightKg * 1000) pg/mL
 | 凝胶 | 解析 | mg（+面积 cm²） | 单室 Bateman（临时常量版） | `k1 = 0.022, F = 0.05, k3` | 常量 0.05 |
 | 口服 E2 | 解析网络卷积 | mg | E2/E1/E1S 三池 | `ka=0.32`，回转参数见 §6 | 0.03 为直接 E2 输入系数，不是总暴露 |
 | 口服 EV | 解析网络卷积 | mg（分子量换算一次） | E2/E1/E1S 三池 | `ka=0.05`，仍需复核 | 0.03 为直接 E2 输入系数，不是总暴露 |
-| 舌下 E2/EV | 解析 | mg（原药/酯，F 内换算） | 旧版见 §6.3；新版双吸收输入共享 E2/E1/E1S 三池 | 新版快 `ka=2.4`；慢与口服相同；`theta` 为经验档位 | 新版快 `0.28 × MW因子`；慢含 E2/E1/E1S 输入，详见 §6；非临床验证 |
+| 舌下 E2/EV | 解析 | mg（原药/酯，F 内换算） | `legacy` 见 §6.3；`metabolite` 共享 E2/E1/E1S 三池；`4hcEXP` 扩展外周 E2 四室 | `new` 快 `2.4`；`metabolite` 同 `new`+口服慢支路；`4hcEXP` 快 `2.2`(E2)/`1.9`(EV) | `new` 快 `0.28×MW`；`4hcEXP` 饱和黏膜 `fMax=0.105`+胃肠滞后+四室，详见 §6；非群体拟合 |
 
 ---
 
