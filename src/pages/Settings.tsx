@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import { ChevronRight, Settings2, Database, Info } from 'lucide-react';
 import { Lang } from '../i18n/translations';
 import { AppTheme } from '../constants';
-import { DoseEvent, PKCustomParams } from '../../logic';
+import { DoseEvent, PKCustomParams, PKNumericParam, SublingualModel, SUBLINGUAL_MODELS, DEFAULT_PK_PARAMS, normalizeSublingualModel } from '../../logic';
 import { useHRTMode } from '../contexts/HRTModeContext';
 import { usePixelCats, CatStyle } from '../contexts/PixelCatContext';
 import Switch from '../components/Switch';
@@ -32,6 +32,7 @@ interface SettingsProps {
     setIsWeightModalOpen: (isOpen: boolean) => void;
     pkParams: PKCustomParams | null;
     onNavigateToPKParams: () => void;
+    onSublingualModelChange: (model: SublingualModel) => void;
     onNavigateToHRTMode: () => void;
     onNavigateToLanguage: () => void;
     onNavigateToAppearance: () => void;
@@ -86,6 +87,44 @@ const SwitchRow: React.FC<{ label: string; desc: string; checked: boolean; onCha
     </div>
 );
 
+const SublingualModelPicker: React.FC<{
+    t: SettingsProps['t'];
+    value: SublingualModel;
+    onChange: (model: SublingualModel) => void;
+}> = ({ t, value, onChange }) => {
+    // Mobile and desktop settings can both be mounted; each needs its own
+    // native radio group so keyboard selection stays within the visible one.
+    const id = useId();
+    return (
+        <div className="py-3.5">
+            <p id={`${id}-label`} className={rowLabel}>{t('settings.sublingual_model')}</p>
+            <div
+                role="radiogroup"
+                aria-labelledby={`${id}-label`}
+                aria-describedby={`${id}-description`}
+                className="mt-3 grid grid-cols-3 gap-1 rounded-[var(--radius-md)] bg-[var(--surface-muted)] p-1"
+            >
+                {SUBLINGUAL_MODELS.map(model => (
+                    <label key={model} className="relative min-w-0 cursor-pointer">
+                        <input
+                            type="radio"
+                            name={`${id}-model`}
+                            value={model}
+                            checked={value === model}
+                            onChange={() => onChange(model)}
+                            className="peer sr-only"
+                        />
+                        <span className="flex h-full min-h-11 items-center justify-center rounded-[var(--radius-sm)] px-2 py-2 text-center text-[0.8125rem] font-medium leading-snug text-[var(--text-muted)] break-words transition-colors hover:text-[var(--text)] peer-checked:bg-[var(--control-thumb)] peer-checked:font-semibold peer-checked:text-[var(--text)] peer-checked:shadow-[var(--shadow-xs)] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--accent-ink)] motion-reduce:transition-none">
+                            {t(`settings.sublingual_model.${model}`)}
+                        </span>
+                    </label>
+                ))}
+            </div>
+            <p id={`${id}-description`} className={`mt-2 text-xs leading-relaxed ${muted}`}>{t('settings.sublingual_model_desc')}</p>
+        </div>
+    );
+};
+
 // Hard stops rather than a smooth blend, in equal fifths — the flag's stripes
 // are even, and anything else reads as a lopsided swatch.
 const CAT_STYLE_SWATCHES: { id: CatStyle; background: string }[] = [
@@ -107,7 +146,7 @@ let _savedMobileView: MobileView = 'list';
 const Settings: React.FC<SettingsProps> = ({
     t, lang, theme, languageOptions, onClearAllEvents, events,
     showDialog, setIsDisclaimerOpen, onShowIntro, onNavigateToTransparency,
-    weight, pkParams, onNavigateToPKParams, onNavigateToHRTMode,
+    weight, pkParams, onNavigateToPKParams, onSublingualModelChange, onNavigateToHRTMode,
     onNavigateToLanguage, onNavigateToAppearance, onNavigateToWeight,
     onNavigateToExport, onNavigateToImport, autoSync, setAutoSync, isLoggedIn,
     devMode, setDevMode, hideSiteLabel, setHideSiteLabel, showPrediction, setShowPrediction, onNavigateToMilkTea, onNavigateToCatStates, isAdmin, onNavigateToAdmin,
@@ -167,9 +206,17 @@ const Settings: React.FC<SettingsProps> = ({
                     value={`${weight} kg`}
                     onClick={() => navTo(onNavigateToWeight, 'general')}
                 />
+                {mode === 'transfem' && (
+                    <SublingualModelPicker
+                        t={t}
+                        value={normalizeSublingualModel(pkParams?.sublingualModel)}
+                        onChange={onSublingualModelChange}
+                    />
+                )}
                 <NavRow
                     label={t('settings.pk_params')}
-                    value={pkParams && (
+                    value={pkParams && (Object.keys(DEFAULT_PK_PARAMS) as (keyof PKCustomParams)[])
+                        .some(key => key !== 'sublingualModel' && pkParams[key as PKNumericParam] !== undefined && pkParams[key as PKNumericParam] !== DEFAULT_PK_PARAMS[key as PKNumericParam]) && (
                         <span className="text-xs text-[var(--warning)] font-medium mr-1">
                             {t('pk.customized')}
                         </span>
@@ -287,8 +334,12 @@ const Settings: React.FC<SettingsProps> = ({
                     onClick={() => showDialog('confirm', t('drawer.model_confirm'), () => window.open('https://mahiro.uk/articles/estrogen-model-summary', '_blank'))}
                 />
                 <NavRow
-                    label={t('drawer.github')}
-                    onClick={() => showDialog('confirm', t('drawer.github_confirm'), () => window.open('https://github.com/SmirnovaOyama/Oyama-s-HRT-recorder', '_blank'))}
+                    label={t('drawer.github_original')}
+                    onClick={() => showDialog('confirm', t('drawer.github_confirm'), () => window.open('https://github.com/SmirnovaOyama/Oyama-s-HRT-recorder', '_blank', 'noopener,noreferrer'))}
+                />
+                <NavRow
+                    label={t('drawer.github_fork')}
+                    onClick={() => showDialog('confirm', t('drawer.github_confirm'), () => window.open('https://github.com/hiustar/HRT', '_blank', 'noopener,noreferrer'))}
                 />
                 <NavRow label={t('transparency.title')} onClick={() => navTo(onNavigateToTransparency, 'about')} />
                 <NavRow label={t('drawer.disclaimer')} onClick={() => setIsDisclaimerOpen(true)} />

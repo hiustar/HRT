@@ -422,6 +422,57 @@ class ServerSecurityTests(SecurityHTTPCase):
         self.addCleanup(replacement.stop)
         super().setUp()
 
+    def test_transparency_uses_real_data_and_records_anonymous_account_deletion(self):
+        before = self.ok('GET', '/api/transparency')
+        self.sql('INSERT INTO users (id, username, created_at) VALUES (?, ?, ?)',
+                 (uuid.uuid4().hex, 'old_' + uuid.uuid4().hex, int(time.time()) - 8 * 86400))
+        self.ok('POST', '/api/content', {'data': {'private_marker': 'not_public'}}, self.token)
+        status, headers, stats = self.request('GET', '/api/transparency')
+        self.assertEqual(status, 200)
+        self.assertIn('application/json', headers['content-type'])
+        self.assertEqual(stats['total_users'], before['total_users'] + 1)
+        self.assertEqual(stats['total_backups'], before['total_backups'] + 1)
+        self.assertEqual(stats['new_users_24h'], before['new_users_24h'])
+        self.assertEqual(stats['new_users_7d'], before['new_users_7d'])
+        self.assertLessEqual(len(stats['recent_registrations']), 10)
+        for entry in stats['recent_registrations']:
+            self.assertEqual(set(entry), {'anon_id', 'created_at'})
+            self.assertRegex(entry['anon_id'], r'^[a-f0-9]{4}$')
+            self.assertEqual(entry['created_at'] % 3600, 0)
+        body = json.dumps(stats)
+        for private in (self.username, self.user_id, self.token, 'not_public'):
+            self.assertNotIn(private, body)
+        status, _, _ = self.request('DELETE', '/api/user/me', {'password': 'incorrect'}, self.token)
+        self.assertEqual(status, 401)
+        self.assertEqual(self.ok('GET', '/api/transparency')['self_deleted_count'], before['self_deleted_count'])
+        self.ok('DELETE', '/api/user/me', {'password': PASSWORD}, self.token)
+        after = self.ok('GET', '/api/transparency')
+        self.assertEqual(after['total_users'], stats['total_users'] - 1)
+        self.assertEqual(after['total_backups'], before['total_backups'])
+        self.assertEqual(after['self_deleted_count'], before['self_deleted_count'] + 1)
+        self.assertEqual(after['self_deleted_7d'], before['self_deleted_7d'] + 1)
+        self.assertEqual(after['admin_deleted_count'], before['admin_deleted_count'])
+
+    def test_cloud_backup_retention_prunes_existing_excess_and_isolates_users(self):
+        other = self.ok("POST", "/api/register", {"username": "other_" + uuid.uuid4().hex, "password": PASSWORD})
+        other_id = other["user"]["id"]
+        now = int(time.time())
+        for i in range(120):
+            self.sql("INSERT INTO backups (id, user_id, data, created_at, data_size) VALUES (?, ?, ?, ?, ?)",
+                     (f"old_{i}", self.user_id, "{}", now - i * 86400, 2))
+        self.sql("INSERT INTO backups (id, user_id, data, created_at, data_size) VALUES (?, ?, ?, ?, ?)",
+                 ("other_backup", other_id, "{}", now, 2))
+        saved = self.ok("POST", "/api/content", {"data": {"value": 123}}, self.token)
+        backups = self.ok("GET", "/api/content", token=self.token)
+        self.assertEqual(len(backups), 10)
+        self.assertIn(saved["id"], {b["id"] for b in backups})
+        self.assertIn("old_30", {b["id"] for b in backups})
+        self.assertEqual(self.sql("SELECT id FROM backups WHERE user_id = ?", (other_id,)), [("other_backup",)])
+        self.assertEqual(json.loads(self.ok("GET", "/api/content/" + saved["id"], token=self.token)["data"]), {"value": 123})
+        for i in range(3):
+            self.ok("POST", "/api/content", {"data": {"value": i}}, self.token)
+        self.assertEqual(len(self.ok("GET", "/api/content", token=self.token)), 10)
+
     def test_session_registration_and_login_are_valid(self):
         self.alive(self.token)
         self.alive(self.login())

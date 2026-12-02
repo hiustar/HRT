@@ -1,13 +1,39 @@
+import {
+    getEstrogenMetaboliteProfile,
+    swallowedEstrogenInput,
+    type EstrogenAmounts,
+    type EstrogenMetaboliteProfile,
+} from './src/pk/estradiolMetabolites';
+
 // --- Types & Enums ---
 
 export enum Route {
     sublingual = "sublingual",
-    sublingualNew = "sublingualNew",
     injection = "injection",
     patchApply = "patchApply",
     patchRemove = "patchRemove",
     gel = "gel",
     oral = "oral"
+}
+
+/** Accept historical route names at every read boundary; writes use one route. */
+export function normalizeRoute(raw: unknown): Route | null {
+    if (raw === 'sublingualNew') return Route.sublingual;
+    return Object.values(Route).includes(raw as Route) ? raw as Route : null;
+}
+
+/** Rename only the route, without mutating the source or stamping a user edit. */
+export function normalizeSublingualRecord<T>(record: T): T {
+    if (record && typeof record === 'object' && 'route' in record && record.route === 'sublingualNew') {
+        return { ...record, route: Route.sublingual };
+    }
+    return record;
+}
+
+export const SUBLINGUAL_MODELS = ['legacy', 'new', 'metabolite'] as const;
+export type SublingualModel = typeof SUBLINGUAL_MODELS[number];
+export function normalizeSublingualModel(raw: unknown): SublingualModel {
+    return SUBLINGUAL_MODELS.includes(raw as SublingualModel) ? raw as SublingualModel : 'metabolite';
 }
 
 export enum Ester {
@@ -181,7 +207,7 @@ const DOSE_CEILING = {
 } as const;
 
 const _isDailyRoute = (r: Route) =>
-    r === Route.oral || r === Route.sublingual || r === Route.sublingualNew || r === Route.gel || r === Route.patchApply;
+    r === Route.oral || normalizeRoute(r) === Route.sublingual || r === Route.gel || r === Route.patchApply;
 
 /**
  * Largest single-day total dose (mg) within the trailing `days` window for events
@@ -967,6 +993,20 @@ const OralPK = {
     kAbsSL: 1.8
 };
 
+/**
+ * Evidence-informed approximation, NOT a population-PK fit. The fast uptake
+ * shape is consistent with Price (1997, PMID 9052581) and Doll (2022,
+ * PMID 34781041); those studies do not identify a universal absolute F.
+ * Retain the previous new-route amplitude/uptake priors rather than fitting a
+ * baseline-free dose contribution to a study's total serum Cmax. In particular,
+ * effectiveFastFraction is NOT a measured bioavailability or a redistribution
+ * compartment. See docs/sublingual-model-review.md for evidence and limitations.
+ */
+const SublingualNewPK = {
+    kAbsFast: 2.4, // h^-1; effective uptake including dissolution, inherited prior
+    effectiveFastFraction: 0.28, // empirical amplitude prior, not measured F
+};
+
 // Define deterministic order for mapping integer tiers (0-3)   to keys
 export const SL_TIER_ORDER = ["quick", "casual", "standard", "strict"] as const;
 
@@ -980,6 +1020,8 @@ export const SublingualTierParams = {
 // --- PK Custom Parameters ---
 
 export interface PKCustomParams {
+    // Global algorithm selection; the logged route always remains sublingual.
+    sublingualModel?: SublingualModel;
     // E2 elimination rates
     e2_kClear: number;       // non-injection h⁻¹ (default: 0.41)
     e2_kClearInj: number;    // injection h⁻¹ (default: 0.041)
@@ -990,7 +1032,9 @@ export interface PKCustomParams {
     e2_ff_EN: number;        // Estradiol Enanthate (default: 0.12)
     e2_ff_EU: number;        // Estradiol Undecylate (default: 0.040)
     // E2 oral/sublingual
-    e2_oral_bio: number;     // oral bioavailability fraction (default: 0.03)
+    e2_oral_bio: number;     // direct-E2 input coefficient, before metabolite return (default: 0.03)
+    e2_recycle_strength: number; // sensitivity scale on E1/E1S return fluxes (default: 1; 0 disables return)
+    e2_sulfate_halfLifeH: number; // E1S pool turnover prior, NOT E2 terminal half-life (default: 12 h)
     e2_sl_quick: number;     // SL theta — quick tier (default: 0.01)
     e2_sl_casual: number;    // SL theta — casual tier (default: 0.04)
     e2_sl_standard: number;  // SL theta — standard tier (default: 0.11)
@@ -1014,6 +1058,7 @@ export interface PKCustomParams {
 }
 
 export const DEFAULT_PK_PARAMS: PKCustomParams = {
+    sublingualModel: 'metabolite',
     e2_kClear: 0.41,
     e2_kClearInj: 0.041,
     e2_ff_EB: 0.1092,
@@ -1022,6 +1067,8 @@ export const DEFAULT_PK_PARAMS: PKCustomParams = {
     e2_ff_EN: 0.12,
     e2_ff_EU: 0.040,
     e2_oral_bio: 0.03,
+    e2_recycle_strength: 1,
+    e2_sulfate_halfLifeH: 12,
     e2_sl_quick: 0.01,
     e2_sl_casual: 0.04,
     e2_sl_standard: 0.11,
@@ -1097,7 +1144,8 @@ export function isPlausibleBodyWeightKG(kg: number): boolean {
  * not the only writer: an imported backup file can carry a `pkParams` block too,
  * and that path had no validation at all.
  */
-export const PK_PARAM_RANGES: Record<keyof PKCustomParams, readonly [number, number]> = {
+export type PKNumericParam = Exclude<keyof PKCustomParams, 'sublingualModel'>;
+export const PK_PARAM_RANGES: Record<PKNumericParam, readonly [number, number]> = {
     e2_kClear: [0.001, 5],
     e2_kClearInj: [0.001, 1],
     e2_ff_EB: [0, 1],
@@ -1106,6 +1154,8 @@ export const PK_PARAM_RANGES: Record<keyof PKCustomParams, readonly [number, num
     e2_ff_EN: [0, 1],
     e2_ff_EU: [0, 1],
     e2_oral_bio: [0, 1],
+    e2_recycle_strength: [0, 3],
+    e2_sulfate_halfLifeH: [4, 36],
     e2_sl_quick: [0, 1],
     e2_sl_casual: [0, 1],
     e2_sl_standard: [0, 1],
@@ -1136,12 +1186,16 @@ export function sanitizePKParams(raw: unknown): PKCustomParams | null {
     const src = raw as Record<string, unknown>;
     const out: PKCustomParams = { ...DEFAULT_PK_PARAMS };
     let recognised = 0;
-    for (const key of Object.keys(PK_PARAM_RANGES) as (keyof PKCustomParams)[]) {
+    for (const key of Object.keys(PK_PARAM_RANGES) as PKNumericParam[]) {
         if (!(key in src)) continue;
         const value = Number(src[key]);
         if (!Number.isFinite(value)) continue;
         const [min, max] = PK_PARAM_RANGES[key];
         out[key] = Math.min(max, Math.max(min, value));
+        recognised++;
+    }
+    if (SUBLINGUAL_MODELS.includes(src.sublingualModel as SublingualModel)) {
+        out.sublingualModel = src.sublingualModel as SublingualModel;
         recognised++;
     }
     return recognised > 0 ? out : null;
@@ -1160,6 +1214,10 @@ export function applyPKOverrides(params: PKCustomParams | null): void {
 /** Snapshot of the currently-active (merged) PK parameters. */
 export function getActivePKParams(): PKCustomParams {
     return { ..._activePKParams };
+}
+
+export function getActiveSublingualModel(): SublingualModel {
+    return normalizeSublingualModel(_activePKParams.sublingualModel);
 }
 
 /**
@@ -1184,6 +1242,36 @@ function _getSLTheta(tierKey: string): number {
     if (tierKey === 'casual') return p.e2_sl_casual;
     if (tierKey === 'strict') return p.e2_sl_strict;
     return p.e2_sl_standard;
+}
+
+// The swallowed part of the revised SL route must use exactly the same
+// effective absorption as an oral dose of the same compound. This preserves
+// theta=0 -> oral, including existing oral-model limitations (notably EV).
+function _getOralE2AbsorptionRate(ester: Ester): number {
+    return ester === Ester.EV ? OralPK.kAbsEV : OralPK.kAbsE2;
+}
+
+function _getActiveE2Metabolites(): EstrogenMetaboliteProfile {
+    return getEstrogenMetaboliteProfile(
+        _activePKParams.e2_kClear,
+        _activePKParams.e2_recycle_strength,
+        _activePKParams.e2_sulfate_halfLifeH,
+    );
+}
+
+// Shared by the revised route's direct-input display and its actual simulation.
+// Persisted hold tiers remain heuristic split weights, not measured absorption.
+function _getSublingualNewTheta(extras: Partial<Record<ExtraKey, number>>): number {
+    const custom = extras[ExtraKey.sublingualTheta];
+    if (typeof custom === 'number' && Number.isFinite(custom)) {
+        return Math.min(1, Math.max(0, custom));
+    }
+    const tier = extras[ExtraKey.sublingualTier];
+    if (typeof tier === 'number' && Number.isFinite(tier)) {
+        const index = Math.min(SL_TIER_ORDER.length - 1, Math.max(0, Math.round(tier)));
+        return _getSLTheta(SL_TIER_ORDER[index]);
+    }
+    return _activePKParams.e2_sl_standard;
 }
 
 function _getE2InjFF(ester: Ester): number {
@@ -1226,6 +1314,7 @@ export function getBioavailabilityMultiplier(
     ester: Ester,
     extras: Partial<Record<ExtraKey, number>> = {}
 ): number {
+    route = normalizeRoute(route) ?? route;
     const mwFactor = getToE2Factor(ester);
 
     // Transmasculine (testosterone) path
@@ -1257,32 +1346,9 @@ export function getBioavailabilityMultiplier(
         case Route.oral:
             return _activePKParams.e2_oral_bio * mwFactor;
         case Route.sublingual: {
-            let theta = _activePKParams.e2_sl_standard;
-            if (extras[ExtraKey.sublingualTheta] !== undefined) {
-                const customTheta = extras[ExtraKey.sublingualTheta];
-                if (typeof customTheta === 'number' && Number.isFinite(customTheta)) {
-                    theta = Math.min(1, Math.max(0, customTheta));
-                }
-            } else if (extras[ExtraKey.sublingualTier] !== undefined) {
-                const tierIdx = Math.min(SL_TIER_ORDER.length - 1, Math.max(0, Math.round(extras[ExtraKey.sublingualTier]!)));
-                const tierKey = SL_TIER_ORDER[tierIdx] || 'standard';
-                theta = _getSLTheta(tierKey);
-            }
-            return (theta + (1 - theta) * _activePKParams.e2_oral_bio) * mwFactor;
-        }
-        case Route.sublingualNew: {
-            let theta = _activePKParams.e2_sl_standard;
-            if (extras[ExtraKey.sublingualTheta] !== undefined) {
-                const customTheta = extras[ExtraKey.sublingualTheta];
-                if (typeof customTheta === 'number' && Number.isFinite(customTheta)) {
-                    theta = Math.min(1, Math.max(0, customTheta));
-                }
-            } else if (extras[ExtraKey.sublingualTier] !== undefined) {
-                const tierIdx = Math.min(SL_TIER_ORDER.length - 1, Math.max(0, Math.round(extras[ExtraKey.sublingualTier]!)));
-                const tierKey = SL_TIER_ORDER[tierIdx] || 'standard';
-                theta = _getSLTheta(tierKey);
-            }
-            return (theta * 0.28 + (1 - theta) * _activePKParams.e2_oral_bio) * mwFactor;
+            const theta = _getSublingualNewTheta(extras);
+            const fastFraction = getActiveSublingualModel() === 'legacy' ? 1 : SublingualNewPK.effectiveFastFraction;
+            return (theta * fastFraction + (1 - theta) * _activePKParams.e2_oral_bio) * mwFactor;
         }
         case Route.gel: {
             const siteIdx = Math.min(GEL_SITE_ORDER.length - 1, Math.max(0, Math.round(extras[ExtraKey.gelSite] ?? 0)));
@@ -1310,9 +1376,14 @@ interface PKParams {
     rateMGh: number;
     F_fast: number;
     F_slow: number;
+    k3_slow?: number; // Original new-SL branch used its own effective decay.
+    // Oral E2/EV and revised SL share this snapshot. Legacy routes stay frozen.
+    metabolites?: EstrogenMetaboliteProfile;
+    oralInput?: EstrogenAmounts; // E2/E1/E1S molar-equivalent input per mg dose
 }
 
 function resolveParams(event: DoseEvent): PKParams {
+    event = normalizeSublingualRecord(event);
     const defaultK3 = event.route === Route.injection ? _activePKParams.e2_kClearInj : _activePKParams.e2_kClear;
     const toE2 = getToE2Factor(event.ester);
     const extras = event.extras ?? {};
@@ -1367,50 +1438,33 @@ function resolveParams(event: DoseEvent): PKParams {
         }
 
         case Route.sublingual: {
-            let theta = _activePKParams.e2_sl_standard;
-            if (extras[ExtraKey.sublingualTheta] !== undefined) {
-                const customTheta = extras[ExtraKey.sublingualTheta];
-                if (typeof customTheta === 'number' && Number.isFinite(customTheta)) {
-                    theta = Math.min(1, Math.max(0, customTheta));
-                }
-            } else if (extras[ExtraKey.sublingualTier] !== undefined) {
-                const tierRaw = extras[ExtraKey.sublingualTier];
-                if (typeof tierRaw === 'number' && Number.isFinite(tierRaw)) {
-                    const tierIdx = Math.min(SL_TIER_ORDER.length - 1, Math.max(0, Math.round(tierRaw)));
-                    const tierKey = SL_TIER_ORDER[tierIdx] || 'standard';
-                    theta = _getSLTheta(tierKey);
-                }
+            const theta = _getSublingualNewTheta(extras);
+            const selection = getActiveSublingualModel();
+            if (selection === 'legacy') {
+                const F_fast = toE2;
+                const F_slow = _activePKParams.e2_oral_bio * toE2;
+                return { Frac_fast: theta, k1_fast: OralPK.kAbsSL,
+                    k1_slow: _getOralE2AbsorptionRate(event.ester), k2: EsterPK.k2[event.ester] ?? 0,
+                    k3: defaultK3, F: theta * F_fast + (1 - theta) * F_slow, rateMGh: 0, F_fast, F_slow };
             }
-            const k1_fast = OralPK.kAbsSL;
-            const k1_slow = event.ester === Ester.EV ? OralPK.kAbsEV : OralPK.kAbsE2;
-            const k2 = EsterPK.k2[event.ester] ?? 0;
-            const F_fast = toE2;
+            const k1_fast = SublingualNewPK.kAbsFast;
+            const k1_slow = selection === 'new' ? 0.25 : _getOralE2AbsorptionRate(event.ester);
+            // Rapid EV cleavage is folded into effective uptake, not assigned
+            // the injection depot's slow k2. EV-specific SL kinetics remain an
+            // extrapolation. All subsequent E2/E1/E1S rates are shared with oral.
+            const k2 = 0;
+            const F_fast = toE2 * SublingualNewPK.effectiveFastFraction;
             const F_slow = _activePKParams.e2_oral_bio * toE2;
             const F = theta * F_fast + (1 - theta) * F_slow;
-            return { Frac_fast: theta, k1_fast, k1_slow, k2, k3: defaultK3, F, rateMGh: 0, F_fast, F_slow };
-        }
-        case Route.sublingualNew: {
-            let theta = _activePKParams.e2_sl_standard;
-            if (extras[ExtraKey.sublingualTheta] !== undefined) {
-                const customTheta = extras[ExtraKey.sublingualTheta];
-                if (typeof customTheta === 'number' && Number.isFinite(customTheta)) {
-                    theta = Math.min(1, Math.max(0, customTheta));
-                }
-            } else if (extras[ExtraKey.sublingualTier] !== undefined) {
-                const tierRaw = extras[ExtraKey.sublingualTier];
-                if (typeof tierRaw === 'number' && Number.isFinite(tierRaw)) {
-                    const tierIdx = Math.min(SL_TIER_ORDER.length - 1, Math.max(0, Math.round(tierRaw)));
-                    const tierKey = SL_TIER_ORDER[tierIdx] || 'standard';
-                    theta = _getSLTheta(tierKey);
-                }
+            if (selection === 'new') {
+                // Preserve the original new model for comparison, including its
+                // slower swallowed tail. This is not a fitted physiological rate.
+                return { Frac_fast: theta, k1_fast, k1_slow, k2, k3: defaultK3,
+                    k3_slow: 0.12, F, rateMGh: 0, F_fast, F_slow };
             }
-            const k1_fast = 2.4;
-            const k1_slow = 0.25;
-            const k2 = 0; // 生理修正：血液羧酸酯酶极速水解，无慢水解阻碍
-            const F_fast = toE2 * 0.28; // 组织再分布校准
-            const F_slow = _activePKParams.e2_oral_bio * toE2;
-            const F = theta * F_fast + (1 - theta) * F_slow;
-            return { Frac_fast: theta, k1_fast, k1_slow, k2, k3: defaultK3, F, rateMGh: 0, F_fast, F_slow };
+            return { Frac_fast: theta, k1_fast, k1_slow, k2, k3: defaultK3, F, rateMGh: 0, F_fast, F_slow,
+                metabolites: _getActiveE2Metabolites(),
+                oralInput: swallowedEstrogenInput(_activePKParams.e2_oral_bio, toE2) };
         }
 
         case Route.gel: {
@@ -1469,10 +1523,14 @@ function resolveParams(event: DoseEvent): PKParams {
             }
             // === 针对 CPA 的特殊处理结束 ===
 
-            const k1Value = event.ester === Ester.EV ? OralPK.kAbsEV : OralPK.kAbsE2;
+            const k1Value = _getOralE2AbsorptionRate(event.ester);
             const k2Value = event.ester === Ester.EV ? (EsterPK.k2[Ester.EV] || 0) : 0;
             const F = _activePKParams.e2_oral_bio * toE2;
-            return { Frac_fast: 1.0, k1_fast: k1Value, k1_slow: 0, k2: k2Value, k3: defaultK3, F, rateMGh: 0, F_fast: F, F_slow: F };
+            const hasMetabolites = event.ester === Ester.E2 || event.ester === Ester.EV;
+            return { Frac_fast: 1.0, k1_fast: k1Value, k1_slow: 0, k2: k2Value, k3: defaultK3, F, rateMGh: 0, F_fast: F, F_slow: F,
+                ...(hasMetabolites ? { metabolites: _getActiveE2Metabolites(),
+                    oralInput: swallowedEstrogenInput(_activePKParams.e2_oral_bio, toE2) } : {}) };
+
         }
     }
 
@@ -1591,6 +1649,7 @@ class PrecomputedEventModel {
     private model: (t: number) => number;
 
     constructor(event: DoseEvent, allEvents: DoseEvent[]) {
+        event = normalizeSublingualRecord(event);
         const params = resolveParams(event);
         const startTime = event.timeH;
         const dose = event.doseMG;
@@ -1617,14 +1676,35 @@ class PrecomputedEventModel {
                 };
                 break;
             case Route.gel:
-            case Route.oral:
                 this.model = (timeH: number) => {
                     const tau = timeH - startTime;
                     if (tau < 0) return 0;
                     return oneCompAmount(tau, dose, params);
                 };
                 break;
-            case Route.sublingual:
+            case Route.oral:
+                if (params.metabolites && params.oralInput) {
+                    const input = params.oralInput.map(value => value * dose) as unknown as EstrogenAmounts;
+                    const oral = params.metabolites.compileE2(params.k1_fast, input);
+                    this.model = timeH => oral(timeH - startTime);
+                } else {
+                    // CPA and other legacy oral implementations are unchanged.
+                    this.model = (timeH: number) => {
+                        const tau = timeH - startTime;
+                        if (tau < 0) return 0;
+                        return oneCompAmount(tau, dose, params);
+                    };
+                }
+                break;
+            case Route.sublingual: {
+                if (params.metabolites && params.oralInput) {
+                    const profile = params.metabolites;
+                    const fast = profile.compileE2(params.k1_fast, [dose * params.Frac_fast * params.F_fast, 0, 0]);
+                    const input = params.oralInput.map(value => value * dose * (1 - params.Frac_fast)) as unknown as EstrogenAmounts;
+                    const swallowed = profile.compileE2(params.k1_slow, input);
+                    this.model = timeH => fast(timeH - startTime) + swallowed(timeH - startTime);
+                    break;
+                }
                 this.model = (timeH: number) => {
                     const tau = timeH - startTime;
                     if (tau < 0) return 0;
@@ -1637,24 +1717,12 @@ class PrecomputedEventModel {
                         : _analytic2C(tau, doseF, params.F_fast, params.k1_fast, params.k3);
 
                     // Swallowed (gut) fraction follows oral simplified path, so no extra k2 hydrolysis here.
-                    const slowAmount = _analytic2C(tau, doseS, params.F_slow, params.k1_slow, params.k3);
+                    const slowAmount = _analytic2C(tau, doseS, params.F_slow, params.k1_slow, params.k3_slow ?? params.k3);
 
                     return fastAmount + slowAmount;
                 };
                 break;
-            case Route.sublingualNew:
-                this.model = (timeH: number) => {
-                    const tau = timeH - startTime;
-                    if (tau < 0) return 0;
-                    const doseF = dose * params.Frac_fast;
-                    const doseS = dose * (1.0 - params.Frac_fast);
-
-                    const fastAmount = _analytic2C(tau, doseF, params.F_fast, params.k1_fast, params.k3);
-                    const slowAmount = _analytic2C(tau, doseS, params.F_slow, params.k1_slow, 0.12);
-
-                    return fastAmount + slowAmount;
-                };
-                break;
+            }
             case Route.patchApply:
                 const wearH = resolvePatchWearH(event, allEvents);
 
@@ -1694,10 +1762,10 @@ class PrecomputedEventModel {
 
 /**
  * Compute the maximum time (hours after dose) for which an event's PK model
- * contribution is non-negligible.  Once tau > maxLifetimeH the exponential
- * decay has reduced the amount to < 1e-6 of its peak, so we can safely skip
- * the evaluation — critical when there are hundreds of events (e.g. daily
- * oral recording for a year).
+ * contribution is non-negligible. This exponential-tail heuristic avoids
+ * evaluating long-decayed doses when there are hundreds of recorded events.
+ * Revised SL includes extra headroom for Bateman prefactors; the cutoff is a
+ * numerical approximation, not a physiological zero or assay detection limit.
  */
 function computeMaxLifetimeH(params: PKParams, route: Route, allEvents: DoseEvent[], eventTimeH: number): number {
     // For patches: account for wear duration + post-removal decay. The apply
@@ -1716,20 +1784,25 @@ function computeMaxLifetimeH(params: PKParams, route: Route, allEvents: DoseEven
     if (params.k1_slow > 0) rates.push(params.k1_slow);
     if (params.k2 > 0) rates.push(params.k2);
     if (params.k3 > 0) rates.push(params.k3);
+    if (params.k3_slow && params.k3_slow > 0) rates.push(params.k3_slow);
+    if (params.metabolites) rates.push(...params.metabolites.decayRates);
 
     if (rates.length === 0) return Infinity;
 
-    // The slowest exponential dominates at large tau.
-    // exp(-kMin * tau) < 1e-6  =>  tau > ln(1e6) / kMin ≈ 13.816 / kMin
+    // Include the slow network eigenmode, not just disappearance of E2 from
+    // its own pool. Reversible metabolite return can outlast both absorption
+    // and the early fall. Extra numerical headroom covers convolution
+    // prefactors; this cutoff is NOT a physiological disappearance time.
     const kMin = Math.min(...rates);
-    return Math.ceil(13.816 / kMin);
+    const tailExponent = params.metabolites ? Math.log(1e10) : (normalizeRoute(route) === Route.sublingual ? Math.log(1e8) : 13.816);
+    return Math.ceil(tailExponent / kMin);
 }
 
 export function runSimulation(events: DoseEvent[], bodyWeightKG: number): SimulationResult | null {
     // Unmodelled drugs, and codes this build doesn't know, have no parameters
     // of their own: let through, they would fall into the estradiol branches
     // below and be counted as estradiol.
-    events = events.filter(e => !isUnmodelledDrug(e.ester));
+    events = events.map(normalizeSublingualRecord).filter(e => !isUnmodelledDrug(e.ester));
     if (events.length === 0 || bodyWeightKG <= 0) return null;
 
     const sortedEvents = [...events].sort((a, b) => a.timeH - b.timeH);
@@ -1739,7 +1812,7 @@ export function runSimulation(events: DoseEvent[], bodyWeightKG: number): Simula
             const model = new PrecomputedEventModel(e, sortedEvents);
             const params = resolveParams(e);
             const maxLifetimeH = computeMaxLifetimeH(params, e.route, sortedEvents, e.timeH);
-            return { model, ester: e.ester, startTimeH: e.timeH, maxLifetimeH };
+            return { model, route: e.route, ester: e.ester, startTimeH: e.timeH, maxLifetimeH };
         });
 
     const startTime = sortedEvents[0].timeH - 24;
@@ -1773,16 +1846,16 @@ export function runSimulation(events: DoseEvent[], bodyWeightKG: number): Simula
     const stepSize = (endTime - startTime) / (steps - 1);
     const gridTimes = Array.from({ length: steps }, (_, i) => startTime + i * stepSize);
 
-    // Add dense peri-event sampling points around each dose event for better peak/trough capture.
-    // Only add for events whose contribution is still active at endTime to avoid O(n) blowup
-    // with hundreds of events (e.g. daily recording for a year).
+    // Preserve peaks in the WHOLE displayed history, not only doses still active
+    // at the far-future horizon. With a +14-day horizon the old endTime check
+    // dropped even today's E2 sublingual peri-dose samples, flattening sharp peaks.
+    // Offset count is bounded per event; old events still need their local peak.
     const periEventOffsets = [0.25, 0.5, 1, 2, 4, 6, 8, 12, 24, 48];
+    const sublingualNewOffsets = [0.125, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 6, 8, 12, 24, 48];
     const periEventTimes: number[] = [];
     for (const pc of precomputed) {
-        // Skip peri-event sampling for events whose contribution has fully decayed;
-        // their curves are smooth/zero and don't need dense peak capture.
-        if (pc.maxLifetimeH !== Infinity && endTime - pc.startTimeH > 2 * pc.maxLifetimeH) continue;
-        for (const offset of periEventOffsets) {
+        const offsets = pc.route === Route.sublingual ? sublingualNewOffsets : periEventOffsets;
+        for (const offset of offsets) {
             const t = pc.startTimeH + offset;
             if (t >= startTime && t <= endTime) {
                 periEventTimes.push(t);

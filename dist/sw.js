@@ -82,18 +82,18 @@ define(['./workbox-ca84f546'], (function (workbox) { 'use strict';
     "revision": "1872c500de691dce40960bb85481de07"
   }, {
     "url": "index.html",
-    "revision": "3eede4e590466dc7df441a68fcc81abc"
+    "revision": "4f06e5f1a7b538f48423a711d92ff49f"
   }, {
     "url": "assets/purify.es-BgtpMKW3.js",
     "revision": null
   }, {
-    "url": "assets/index.es-B5BMGUEr.js",
+    "url": "assets/index.es-COSN3e68.js",
     "revision": null
   }, {
-    "url": "assets/index-B0RKlVFr.js",
+    "url": "assets/index-DdkY1cfc.css",
     "revision": null
   }, {
-    "url": "assets/index-Ary5iFq7.css",
+    "url": "assets/index-33KAuegb.js",
     "revision": null
   }, {
     "url": "assets/html2canvas.esm-QH1iLAAe.js",
