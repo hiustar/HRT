@@ -8,6 +8,7 @@ import {
     ESTROGEN_4C_EXP_PARAMS,
     getEstrogen4cExpProfile,
     sublingual4cExpMucosalFraction,
+    swallowed4cExpInput,
     type Estrogen4cExpProfile,
 } from './src/pk/estradiol4cExp';
 
@@ -1355,7 +1356,7 @@ export function getBioavailabilityMultiplier(
             const theta = _getSublingualNewTheta(extras);
             const model = getActiveSublingualModel();
             if (model === '4hcEXP') {
-                const fMuc = sublingual4cExpMucosalFraction(theta);
+                const fMuc = sublingual4cExpMucosalFraction(theta, ester === Ester.EV);
                 return (fMuc + (1 - fMuc) * _activePKParams.e2_oral_bio) * mwFactor;
             }
             const fastFraction = model === 'legacy' ? 1 : SublingualNewPK.effectiveFastFraction;
@@ -1394,7 +1395,7 @@ interface PKParams {
     oralInput?: EstrogenAmounts; // E2/E1/E1S molar-equivalent input per mg dose
 }
 
-function resolveParams(event: DoseEvent): PKParams {
+function resolveParams(event: DoseEvent, bodyWeightKG: number = ESTROGEN_4C_EXP_PARAMS.refWeightKg): PKParams {
     event = normalizeSublingualRecord(event);
     const defaultK3 = event.route === Route.injection ? _activePKParams.e2_kClearInj : _activePKParams.e2_kClear;
     const toE2 = getToE2Factor(event.ester);
@@ -1460,15 +1461,16 @@ function resolveParams(event: DoseEvent): PKParams {
                     k3: defaultK3, F: theta * F_fast + (1 - theta) * F_slow, rateMGh: 0, F_fast, F_slow };
             }
             if (selection === '4hcEXP') {
-                const fMuc = sublingual4cExpMucosalFraction(theta);
+                const isEV = event.ester === Ester.EV;
+                const fMuc = sublingual4cExpMucosalFraction(theta, isEV);
                 const F_fast = toE2;
                 const F_slow = _activePKParams.e2_oral_bio * toE2;
                 const F = fMuc * F_fast + (1 - fMuc) * F_slow;
                 return {
                     Frac_fast: fMuc,
-                    k1_fast: event.ester === Ester.EV ? ESTROGEN_4C_EXP_PARAMS.kaFastEV : ESTROGEN_4C_EXP_PARAMS.kaFastE2,
-                    k1_slow: ESTROGEN_4C_EXP_PARAMS.kaGut,
-                    k2: event.ester === Ester.EV ? ESTROGEN_4C_EXP_PARAMS.kHydEV : 0,
+                    k1_fast: isEV ? ESTROGEN_4C_EXP_PARAMS.kaFastEV : ESTROGEN_4C_EXP_PARAMS.kaFastE2,
+                    k1_slow: isEV ? ESTROGEN_4C_EXP_PARAMS.kaGutEV : ESTROGEN_4C_EXP_PARAMS.kaGutE2,
+                    k2: isEV ? ESTROGEN_4C_EXP_PARAMS.kHydEV : 0,
                     k3: defaultK3,
                     F,
                     rateMGh: 0,
@@ -1478,8 +1480,9 @@ function resolveParams(event: DoseEvent): PKParams {
                         _activePKParams.e2_kClear,
                         _activePKParams.e2_recycle_strength,
                         _activePKParams.e2_sulfate_halfLifeH,
+                        bodyWeightKG,
                     ),
-                    oralInput: swallowedEstrogenInput(_activePKParams.e2_oral_bio, toE2),
+                    oralInput: swallowed4cExpInput(_activePKParams.e2_oral_bio, toE2),
                 };
             }
             const k1_fast = SublingualNewPK.kAbsFast;
@@ -1683,9 +1686,9 @@ function resolvePatchWearH(event: DoseEvent, allEvents: DoseEvent[]): number {
 class PrecomputedEventModel {
     private model: (t: number) => number;
 
-    constructor(event: DoseEvent, allEvents: DoseEvent[]) {
+    constructor(event: DoseEvent, allEvents: DoseEvent[], bodyWeightKG: number = ESTROGEN_4C_EXP_PARAMS.refWeightKg) {
         event = normalizeSublingualRecord(event);
-        const params = resolveParams(event);
+        const params = resolveParams(event, bodyWeightKG);
         const startTime = event.timeH;
         const dose = event.doseMG;
 
@@ -1852,8 +1855,8 @@ export function runSimulation(events: DoseEvent[], bodyWeightKG: number): Simula
     const precomputed = sortedEvents
         .filter(e => e.route !== Route.patchRemove)
         .map(e => {
-            const model = new PrecomputedEventModel(e, sortedEvents);
-            const params = resolveParams(e);
+            const model = new PrecomputedEventModel(e, sortedEvents, bodyWeightKG);
+            const params = resolveParams(e, bodyWeightKG);
             const maxLifetimeH = computeMaxLifetimeH(params, e.route, sortedEvents, e.timeH);
             return { model, route: e.route, ester: e.ester, startTimeH: e.timeH, maxLifetimeH };
         });
