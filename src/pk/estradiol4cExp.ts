@@ -8,8 +8,11 @@ import {
  *
  * State vector (in mg E2 molar equivalents, ordered as a reversible tridiagonal chain):
  *   x = [A2p, A2c, A1, AS]^T
- *   - A2p: peripheral tissue E2 compartment (Vp = 1.48 L/kg, scales ~ W^1.0)
- *   - A2c: central serum/plasma-equilibrating E2 compartment (Vc = 0.72 L/kg, scales ~ W^1.0)
+ *   - A2p: peripheral tissue E2 compartment (Vp = 0.78 L/kg, scales ~ W^1.0)
+ *   - A2c: central serum/plasma-equilibrating E2 compartment (Vc = 0.38 L/kg, scales ~ W^1.0)
+ *          (Vss = Vc + Vp = 1.16 L/kg, anchored to Bayer Progynova SmPC IV Vd ~ 1 L/kg
+ *           so mucosal peaks exhibit the observed 1–4 h bi-exponential cliff rather than
+ *           collapsing into a broad 2 L/kg single-pool slope)
  *   - A1:  estrone (E1) reversible metabolic pool
  *   - AS:  estrone sulfate (E1S) + enterohepatic conjugate recirculation slow reservoir
  *
@@ -18,33 +21,34 @@ import {
  *     (handled transparently by the engine's division by bodyWeightKG).
  *   - Clearances & inter-compartmental transfer scale allometrically: CL(W), Q(W) ~ W^0.75,
  *     so first-order rate constants scale as (W / W_ref)^(-0.25) and half-lives as (W / W_ref)^0.25.
- *   - Consequently, acute mucosal bolus peaks scale near W^(-1.0) (smaller plasma volume
- *     in 45–50 kg users produces sharper spikes), whereas total AUC scales as W^(-0.75)
- *     rather than over-extrapolating linearly as W^(-1.0).
+ *   - Consequently, acute mucosal bolus peaks scale near W^(-1.0) (smaller central volume
+ *     and reduced peripheral adipose sink in 45–50 kg users produce steeper spikes), whereas
+ *     total AUC scales as W^(-0.75) rather than over-extrapolating linearly as W^(-1.0).
  *
  * Literature grounding:
- *   - Physiological plasma MCR (~56 L/h at 70 kg) & 2-compartment E2 distribution:
- *     Kuhl 2005, Kuhnz et al. 1993/1999, White et al. 1998, Longcope et al. 1985,
- *     Ruder et al. 1972.
+ *   - Physiological plasma MCR (~56 L/h at 70 kg) & IV E2/EV distribution (Vd ~ 1 L/kg):
+ *     Kuhl 2005, Düsterberg et al. 1982/1985, Kuhnz et al. 1993/1999, Vree & Timmer 1998,
+ *     Longcope et al. 1985, Ruder et al. 1972, Bayer Progynova SmPC, Novo Nordisk Estrofem SmPC.
  *   - Oral/swallowed EV (Progynova) LC-MS/MS reference & steady-state troughs:
- *     Zhang et al. 2024 China Phase 1 BE (PMC11246651: 1 mg fasting Cmax ~20.5 pg/mL,
+ *     Zhang et al. 2024 China Phase 1 BE (PMC11246651: 1 mg fasting Cmax ~18.1–20.5 pg/mL,
  *     Tmax ~8–10 h, t1/2 ~14.5 h, 24 h ~8–10.7 pg/mL), Hiransuthikul et al. iFACT /
  *     iFACT-3 (60.3 kg trans women on CPA, 2 mg EV steady state), Femoston & Progynova SmPC.
- *   - Sublingual E2/EV rapid peak, bi-exponential decline, and multi-dose troughs:
+ *   - Sublingual/buccal E2/EV rapid peak, bi-exponential decline, and multi-dose troughs:
  *     Burnier et al. 1981, Price et al. 1997, Pines et al. 1999, Loftsson HPbCD tablets,
- *     Doll et al. 2022, Yaish et al. 2023 (PMC10732161), Cortez et al. 2024 (TREAT RCT).
+ *     Doll et al. 2022, Yaish et al. 2023 (PMC10732161), Cortez et al. 2024 (TREAT RCT),
+ *     Kariyawasam et al. 2025, Bar-On et al. 2026 (QID free Protein S -22%).
  *
  * This is an experimental literature-informed approximation, NOT an individual
  * population-PK fit. Real-world E2 exhibits wide inter-individual CV (35–65%+),
- * high-SHBG free-E2 reduction in low-BMI phenotypes, and assay bias under high E1.
- * See docs/sublingual-model-review.md.
+ * single-dose mucosal saturation above ~1–2 mg, high-SHBG free-E2 reduction in
+ * low-BMI phenotypes, and assay bias under high E1. See docs/sublingual-model-review.md.
  */
 
 export const ESTROGEN_4C_EXP_PARAMS = Object.freeze({
     refWeightKg: 70,          // Allometric reference weight (kg)
-    vcPerKg: 0.72,            // Central plasma-equilibrating E2 volume (L/kg)
-    vpPerKg: 1.48,            // Peripheral tissue E2 volume (L/kg)
-    qPerKg: 1.50,             // Inter-compartmental distribution clearance at refWeightKg (L/h/kg)
+    vcPerKg: 0.38,            // Central plasma-equilibrating E2 volume (L/kg)
+    vpPerKg: 0.78,            // Peripheral tissue E2 volume (L/kg; Vss = 1.16 L/kg ~ Progynova SmPC 1 L/kg)
+    qPerKg: 0.52,             // Inter-compartmental distribution clearance at refWeightKg (L/h/kg)
     clBasePerKg: 0.80,        // Systemic E2 plasma MCR at refWeightKg & default e2_kClear (L/h/kg; ~56 L/h at 70 kg)
     defaultE2Clear: 0.41,     // Reference engine e2_kClear (h^-1)
     vRefPerKg: 2.0,           // Reference engine Vd (CorePK.vdPerKG = 2.0 L/kg)
@@ -56,15 +60,15 @@ export const ESTROGEN_4C_EXP_PARAMS = Object.freeze({
     oralDirectFraction: 0.42, // Direct portal E2 share of e2_oral_bio; rest of oral exposure arises from E1/E1S/EHR return
     firstPassE1Share: 0.048,  // Share of non-direct swallowed dose entering E1 pool
     firstPassConjShare: 0.52, // Share of non-direct swallowed dose entering E1S / enterohepatic conjugate pool
-    kaFastE2: 1.80,           // Unesterified E2 sublingual dissolution/mucosal permeation (h^-1; Tmax ~ 30 min)
-    kaFastEV: 1.75,           // Sugar-coated EV mucosal permeation before esterase cleavage (h^-1; Tmax ~ 50 min)
-    kHydEV: 4.2,              // Mucosal/salivary/vascular EV esterase hydrolysis lag (h^-1; t1/2 ~ 10 min)
-    kLagGut: 0.42,            // Swallowed GI transit / gastric emptying lag rate (h^-1)
+    kaFastE2: 2.20,           // Uncoated/film-coated E2 rapid mucosal permeation (h^-1; Tmax ~ 23 min)
+    kaFastEV: 1.65,           // Buccal/sublingual EV mucosal permeation before esterase cleavage (h^-1; Tmax ~ 46 min)
+    kHydEV: 4.2,              // Peripheral plasma BChE / RBC / vascular EV esterase cleavage (h^-1; t1/2 ~ 10 min)
+    kLagGut: 0.35,            // Swallowed GI transit / gastric emptying lag rate (h^-1)
     kaGutE2: 0.18,            // Swallowed E2 intestinal absorption rate (h^-1)
-    kaGutEV: 0.15,            // Swallowed EV intestinal absorption rate (h^-1; fasting Tmax ~ 8.5 h)
-    fMaxMuc: 0.105,           // Saturating physiological ceiling for unesterified E2 mucosal bioavailability
+    kaGutEV: 0.13,            // Swallowed EV intestinal absorption rate (h^-1; fasting Tmax ~ 8.0 h)
+    fMaxMuc: 0.095,           // Saturating physiological ceiling for unesterified/hemihydrate E2 mucosal bioavailability
     theta50: 0.13,            // Half-saturation hold parameter theta
-    evMucosalFactor: 0.88,    // Thick sucrose/montan-wax EV coating modestly increases saliva swallowing vs uncoated E2
+    evMucosalFactor: 0.74,    // Buccal-leaning EV coating/solubility discount vs uncoated/film-coated E2 (~35% vs ~45% transmucosal)
 });
 
 export type Estrogen4cAmounts = readonly [number, number, number, number]; // A2p, A2c, A1, AS

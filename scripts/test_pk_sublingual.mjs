@@ -66,10 +66,17 @@ function generator(ester, p = DEFAULT_PK_PARAMS) {
 function multiply(m, x) { return m.map(row => row.reduce((sum, a, j) => sum + a * x[j], 0)); }
 // Uniformization exp(Gt)x = exp(-qt) sum ((qt)^n/n!) (I+G/q)^n x.
 // All summands are nonnegative; independent of production spectral solution.
+// Splits large qt across sub-intervals via the semigroup property to avoid exp(-qt) underflow.
 function propagate(g, initial, t) {
     if (!(t > 0)) return initial.slice();
     const q = Math.max(...g.map((row, i) => -row[i])), qt = q * t;
-    assert.ok(qt < 700, 'reference needs interval splitting beyond this range');
+    if (qt >= 500) {
+        const subSteps = Math.ceil(qt / 500);
+        const dt = t / subSteps;
+        let state = initial.slice();
+        for (let s = 0; s < subSteps; s++) state = propagate(g, state, dt);
+        return state;
+    }
     const transition = g.map((row, i) => row.map((a, j) => (i === j ? 1 : 0) + a / q));
     let term = initial.slice(), weight = Math.exp(-qt), result = term.map(v => weight * v);
     const limit = Math.ceil(qt + 16 * Math.sqrt(qt + 1) + 80);
@@ -497,10 +504,11 @@ test('4hcEXP matches clinical oral/sublingual benchmarks, 24h convergence, and W
     const e2 = model(event(Ester.E2, 0.11, 1), 70);
     const evEq = model(event(Ester.EV, 0.11, 356.50 / 272.38), 70);
     const cE2 = metrics(t => e2.amount(start + t)), cEV = metrics(t => evEq.amount(start + t));
-    // Early mucosal spike (~0.5h for E2, ~0.85h for EV) followed by steep alpha-redistribution drop + sustained 24h tail
-    assert.ok(cE2.tmax >= 0.4 && cE2.tmax <= 0.7, JSON.stringify(cE2));
-    assert.ok(pgMl(e2.amount(start + 2), 70) <= cE2.cmax * 0.55, '2h must drop steeply after peak');
-    assert.ok(cE2.c8 < cE2.cmax * 0.25 && cE2.c24 >= 8 && cE2.c24 <= 15, JSON.stringify(cE2));
+    // Early mucosal spike (~23 min for E2, ~46 min for EV) followed by steep SmPC bi-exponential drop + sustained 24h tail
+    assert.ok(cE2.tmax >= 0.25 && cE2.tmax <= 0.6, JSON.stringify(cE2));
+    assert.ok(pgMl(e2.amount(start + 2), 70) <= cE2.cmax * 0.35, 'E2 2h must drop steeply after SmPC central spike');
+    assert.ok(pgMl(evEq.amount(start + 2), 70) <= cEV.cmax * 0.55, 'EV 2h must drop steeply after buccal/SL peak');
+    assert.ok(cE2.c8 < cE2.cmax * 0.15 && cE2.c24 >= 8 && cE2.c24 <= 15, JSON.stringify(cE2));
     assert.ok(cEV.tmax > cE2.tmax && cEV.cmax < cE2.cmax, JSON.stringify({ cE2, cEV }));
     // 24h convergence across swallowing levels (theta = 0 vs 0.04 vs 0.11 vs 0.18)
     const c24Oral = pgMl(model(event(Ester.E2, 0, 1), 70).amount(start + 24), 70);
@@ -512,9 +520,22 @@ test('4hcEXP matches clinical oral/sublingual benchmarks, 24h convergence, and W
     const c8Ev57 = pgMl(evOral57.amount(start + 8), 57);
     const prof57 = profile4c(DEFAULT_PK_PARAMS.e2_kClear, DEFAULT_PK_PARAMS.e2_recycle_strength, DEFAULT_PK_PARAMS.e2_sulfate_halfLifeH, 57);
     const tHalf57 = Math.LN2 / Math.min(...prof57.decayRates);
-    assert.ok(c8Ev57 >= 17 && c8Ev57 <= 24, `57kg 1mg EV oral 8h=${c8Ev57}`);
+    assert.ok(c8Ev57 >= 17 && c8Ev57 <= 23, `57kg 1mg EV oral 8h=${c8Ev57}`);
     assert.ok(c24Ev57 >= 8 && c24Ev57 <= 12, `57kg 1mg EV oral 24h=${c24Ev57}`);
     assert.ok(tHalf57 >= 13.5 && tHalf57 <= 16.0, `57kg slow t1/2=${tHalf57}`);
+    // Steady-state 47.5 kg 1 mg EV BID buccal-leaning clinical anchor (Report 07 revised Table 7.5: 12h trough ~32-46 pg/mL)
+    const bidEv475 = Array.from({ length: 28 }, (_, i) => ({
+        id: `bid-${i}`, route: Route.sublingual, ester: Ester.EV, timeH: start + i * 12, doseMG: 1,
+        extras: { [ExtraKey.sublingualTier]: 2 },
+    }));
+    const simBid475 = runSimulation(bidEv475, 47.5);
+    const tLastBid = start + 27 * 12;
+    const peakBid475 = Math.max(...simBid475.timeH.map((t, i) => (t >= tLastBid && t <= tLastBid + 12 ? simBid475.concPGmL_E2[i] : 0)));
+    const idxTroughBid = simBid475.timeH.findIndex(t => Math.abs(t - (tLastBid + 12)) < 1e-6);
+    const troughBid475 = simBid475.concPGmL_E2[idxTroughBid];
+    assert.ok(peakBid475 >= 290 && peakBid475 <= 350, `47.5kg 1mg EV BID peak=${peakBid475}`);
+    assert.ok(troughBid475 >= 32 && troughBid475 <= 48, `47.5kg 1mg EV BID trough=${troughBid475}`);
+    assert.ok(peakBid475 / troughBid475 >= 6.0, `47.5kg 1mg EV BID P/T=${peakBid475 / troughBid475}`);
     // Allometric scaling: AUC scales strictly as (W2/W1)^0.75 (NOT linear W2/W1), while peak scales steeper than AUC
     const p475 = profile4c(DEFAULT_PK_PARAMS.e2_kClear, 1, 12, 47.5);
     const p773 = profile4c(DEFAULT_PK_PARAMS.e2_kClear, 1, 12, 77.3);

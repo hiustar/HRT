@@ -163,7 +163,7 @@ This README explains the algorithms used for each drug/route, key parameters and
 
 ## 6) 舌下及口服 E2/EV：当前 TypeScript 实现（第二次修订）
 
-舌下记录统一使用 `Route.sublingual`，设置中可选择 `legacy`（旧版）、`new`（原新版）、`metabolite`（代谢回流版，默认）或 `4hcEXP`（实验四室文献校准版，见 [`src/pk/estradiol4cExp.ts`](src/pk/estradiol4cExp.ts)）。历史 `sublingualNew` 自动兼容转换，不改变记录 ID、剂量、时间或吸收参数。前三种既有模型完全保持不变；`metabolite` 与口服 E2/EV 共享 **E2 ↔ E1 ↔ E1S** 的有效三池网络，而 `4hcEXP` 在舌下采用生理血浆清除率（`0.80 L/h/kg`，70 kg 约 `56 L/h`）与异速体重缩放（$V_d \propto W^{1.0}$、$CL \propto W^{0.75}$、$k \propto W^{-0.25}$），结合饱和黏膜分配（含 EV 糖衣折减系数 `0.88`）、胃排空滞后（`kLagGut = 0.42/h`、`kaGut = 0.18`(E2)/`0.15`(EV)）、以及含外周 E2 室与 E1S/肠肝循环慢储库的四室 `[A2p, A2c, A1, AS]` 可逆网络（表观终末半衰期约 `14–15.5 h`）。完整资料、方程、先验、数值及限制见
+舌下记录统一使用 `Route.sublingual`，设置中可选择 `legacy`（旧版）、`new`（原新版）、`metabolite`（代谢回流版，默认）或 `4hcEXP`（实验四室文献校准版，见 [`src/pk/estradiol4cExp.ts`](src/pk/estradiol4cExp.ts)）。历史 `sublingualNew` 自动兼容转换，不改变记录 ID、剂量、时间或吸收参数。前三种既有模型完全保持不变；`metabolite` 与口服 E2/EV 共享 **E2 ↔ E1 ↔ E1S** 的有效三池网络，而 `4hcEXP` 在舌下采用拜耳补佳乐说明书尺度的双室分布容积（`Vc = 0.38`、`Vp = 0.78`、`Vss = 1.16 L/kg`，`Q = 0.52 L/h/kg`）、生理血浆清除率（`0.80 L/h/kg`，70 kg 约 `56 L/h`）与异速体重缩放（$V_d \propto W^{1.0}$、$CL \propto W^{0.75}$、$k \propto W^{-0.25}$），结合饱和黏膜分配（`fMax = 0.095`，含偏颊含 EV 糖衣折减系数 `0.74`）、胃排空滞后（`kLagGut = 0.35/h`、`kaGut = 0.18`(E2)/`0.13`(EV)）、以及含外周 E2 室与 E1S/肠肝循环慢储库的四室 `[A2p, A2c, A1, AS]` 可逆网络（表观终末半衰期约 `14–15 h`），呈现陡窄早峰、1–4 h 双相断崖急坠与低位平缓长尾。完整资料、方程、先验、数值及限制见
 [2026-10-27 舌下模型审查](docs/sublingual-model-review.md)。这是机制启发近似，未完成个体临床拟合。
 
 ### 6.1 吸收输入与回转
@@ -310,7 +310,7 @@ Delta C_E2 = A2 * 1e9 / (2.0 * weightKg * 1000) pg/mL
 | 凝胶 | 解析 | mg（+面积 cm²） | 单室 Bateman（临时常量版） | `k1 = 0.022, F = 0.05, k3` | 常量 0.05 |
 | 口服 E2 | 解析网络卷积 | mg | E2/E1/E1S 三池 | `ka=0.32`，回转参数见 §6 | 0.03 为直接 E2 输入系数，不是总暴露 |
 | 口服 EV | 解析网络卷积 | mg（分子量换算一次） | E2/E1/E1S 三池 | `ka=0.05`，仍需复核 | 0.03 为直接 E2 输入系数，不是总暴露 |
-| 舌下 E2/EV | 解析 | mg（原药/酯，F 内换算） | `legacy` 见 §6.3；`metabolite` 共享 E2/E1/E1S 三池；`4hcEXP` 扩展外周 E2 四室 + 肠肝慢储库 + $W^{0.75}$ 异速缩放 | `new` 快 `2.4`；`metabolite` 同 `new`+口服慢支路；`4hcEXP` 快 `1.80`(E2)/`1.75`(EV)，慢 `0.42`→`0.18`/`0.15` | `new` 快 `0.28×MW`；`4hcEXP` 饱和黏膜 `fMax=0.105`(EV×`0.88`)+结合物肠肝慢尾（$t_{1/2}\approx 14.6\text{–}15.4\text{ h}$），详见 §6 |
+| 舌下 E2/EV | 解析 | mg（原药/酯，F 内换算） | `legacy` 见 §6.3；`metabolite` 共享 E2/E1/E1S 三池；`4hcEXP` 扩展外周 E2 四室（`Vss=1.16 L/kg`）+ 肠肝慢储库 + $W^{0.75}$ 异速缩放 | `new` 快 `2.4`；`metabolite` 同 `new`+口服慢支路；`4hcEXP` 快 `2.20`(E2)/`1.65`(EV)，慢 `0.35`→`0.18`/`0.13` | `new` 快 `0.28×MW`；`4hcEXP` 饱和黏膜 `fMax=0.095`(EV 偏颊含×`0.74`)+结合物肠肝慢尾（$t_{1/2}\approx 14.1\text{–}14.8\text{ h}$），详见 §6 |
 
 ---
 

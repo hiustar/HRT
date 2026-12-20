@@ -13,24 +13,25 @@
 
 模型值存入现有 `pkParams.sublingualModel`，随参数备份和云同步；旧备份缺失此字段仍可读取。切换时统一重算已有记录和预测，不更改记录 ID、剂量、时间、theta/tier、编辑时间戳或删除标记。重置数值参数保留模型选择。口服的现有代谢回流计算不随舌下选择改变。
 
-### 2026-12-03 升级：`4hcEXP` 实验四室模型（含肠肝慢尾与异速体重缩放）
+### 2026-12-20 升级：`4hcEXP` v3 生理四室校准（SmPC 分布容积、偏颊含糖衣折减与异速体重缩放）
 
-`4hcEXP`（[`src/pk/estradiol4cExp.ts`](../src/pk/estradiol4cExp.ts)）在完全不改变 `legacy`、`new`、`metabolite`（以及口服等其他给药途径）的前提下，作为设置页可选的第四种舌下模型加入，结合多篇 E2/EV 临床药代研究校准（Zhang et al. 2024 中国 1 mg 原研补佳乐 LC-MS/MS 1 期 BE `PMC11246651`、Hiransuthikul et al. 泰国 `iFACT`/`iFACT-3`、Price 1997、Burnier 1981、Pines 1999、Loftsson HPβCD 舌下片、Doll 2022、Yaish 2023 `PMC10732161`、Cortez 2024 TREAT RCT、Kuhl 2005、Kuhnz 1993、Longcope 1985、Ruder 1972、Femoston/Progynova SmPC）：
+`4hcEXP`（[`src/pk/estradiol4cExp.ts`](../src/pk/estradiol4cExp.ts)）在完全不改变 `legacy`、`new`、`metabolite`（以及口服等其他给药途径）的前提下，作为设置页可选的第四种舌下模型，结合多篇 E2/EV 临床药代研究与 2026 指南/综述校准（Zhang et al. 2024 中国 1 mg 原研补佳乐 LC-MS/MS 1 期 BE `PMC11246651`、Hiransuthikul et al. 泰国 `iFACT`/`iFACT-3`、Düsterberg 1982/1985、Vree & Timmer 1998、Price 1997、Burnier 1981、Pines 1999、Loftsson HPβCD 舌下片、Doll 2022、Yaish 2023 `PMC10732161`、Cortez 2024 TREAT RCT、Kariyawasam 2025、Bar-On 2026、Kuhl 2005、Longcope 1985、Ruder 1972、Bayer Progynova SmPC、Novo Nordisk Estrofem SmPC 与《中国成人性别肯定激素治疗指南（2026 版）》）：
 
-1. **四室可逆链 `[A2p, A2c, A1, AS]` 与生理血浆 MCR**：
-   - 显式区分中央血浆平衡室 `A2c`（`vcPerKg = 0.72` L/kg）与外周组织室 `A2p`（`vpPerKg = 1.48` L/kg，`qPerKg = 1.50` L/h/kg），并将基础清除率校准至成人血浆 E2 生理 MCR 区间（`clBasePerKg = 0.80` L/h/kg，70 kg 约 `56 L/h ≈ 1344 L/day`）；
-   - `AS` 表示 **E1S + 胆汁肠肝循环结合物慢储库**（`e2ToE1Share = 0.56`、`e1ReturnShare = 0.075`、`e1ToConjShare = 0.65`、`conjReturnShare = 0.30`，全参数区间 `e2_recycle_strength ∈ [0, 3]` 均严格耗散），自然产生约 `14.0–15.8 h` 的表观终末半衰期，解决早期模型 12–24 h 尾部过快塌陷的问题。
+1. **四室可逆链 `[A2p, A2c, A1, AS]` 与 SmPC 生理分布容积**：
+   - 显式区分中央血浆平衡室 `A2c`（`vcPerKg = 0.38` L/kg）与外周组织室 `A2p`（`vpPerKg = 0.78` L/kg，`Vss = 1.16` L/kg，锚定拜耳补佳乐说明书静脉 $V_d \approx 1\text{ L/kg}$；室间转运 `qPerKg = 0.52` L/h/kg），并将基础清除率校准至成人血浆 E2 生理 MCR 区间（`clBasePerKg = 0.80` L/h/kg，70 kg 约 `56 L/h ≈ 1344 L/day`）；相较此前 `Vss = 2.20` L/kg 版本，显著还原了真实舌下给药后 1–4 h 的双相快速分布断崖，并在 3–4 h 处清晰拐入低位平缓慢尾；
+   - `AS` 表示 **E1S + 胆汁肠肝循环结合物慢储库**（`e2ToE1Share = 0.56`、`e1ReturnShare = 0.075`、`e1ToConjShare = 0.65`、`conjReturnShare = 0.30`，全参数区间 `e2_recycle_strength ∈ [0, 3]` 均严格耗散），自然产生约 `14.1–14.8 h` 的表观终末半衰期。
 2. **异速体重缩放（$V_d \propto W^{1.0}$、$CL \propto W^{0.75}$、$k \propto W^{-0.25}$）**：
-   - 相对参考体重 `refWeightKg = 70 kg`，清除率与室间转运按 $(W/70)^{0.75}$ 缩放（一阶速率常数乘以 $(W/70)^{-0.25}$），使低体重（45–50 kg）的急性早峰接近按中央容积 $W^{-1.0}$ 放大（提示避免单次大剂量冲峰），而总暴露 AUC 按更稳健的 $W^{-0.75}$ 缩放，避免线性 $1/W$ 过度外推。
-   - **临床注意**：高瘦低 BMI 表型常伴随高基础 SHBG（叠加口服/含服诱导可使游离 E2 明显低于总 E2 读数）、日常含服谷值 `E1:E2` 仍高且可诱发部分免疫法（如 Beckman Access Sensitive）显著负偏差，高频含服仍可压低抗凝游离蛋白 S；模型输出仅为总 E2 外源估算值，须结合固定抽血时点与临床化验综合判断。
-3. **饱和黏膜分配、EV 糖衣折减与慢相胃肠吸收**：
-   - `f_muc(theta) = 0.105 * theta / (theta + 0.13)`（糖衣 EV 乘以 `evMucosalFactor = 0.88` 反映较慢口内溶散），快支路 `kaFastE2 = 1.80/h`、`kaFastEV = 1.75/h` + `kHydEV = 4.2/h`；吞咽支路 `kLagGut = 0.42/h` → `kaGutE2 = 0.18/h` / `kaGutEV = 0.15/h`，结合 `oralDirectFraction = 0.42` + `firstPassE1Share = 0.048` + `firstPassConjShare = 0.52`。
+   - 相对参考体重 `refWeightKg = 70 kg`，清除率与室间转运按 $(W/70)^{0.75}$ 缩放（一阶速率常数乘以 $(W/70)^{-0.25}$），使低体重（45–50 kg，兼顾外周脂肪缓冲垫缩水）的急性早峰接近按中央容积 $W^{-1.0}$ 放大（提示避免单次大剂量冲峰），而总暴露 AUC 按稳健的 $W^{-0.75}$ 缩放（`47.5 kg` 相对 `70 kg` 为 `1.34×`），避免线性 $1/W$ 过度外推。
+   - **临床与方法学注意**：① 补佳乐（EV）按酯基标示仅含 `76.4%` 活性 E2，而诺坤复（Estrofem）按官方 SmPC 足额投料 `1.03/2.07 mg` 半水合物保证释放 `100%` 标示无水 E2（同等毫克数活性高 `30.9%`，不可 1:1 互换）；② 单次含服超过 `1–2 mg` 存在口腔面积与水溶性饱和溢流边界（模型对剂量保持线性）；③ 高频舌下（如 0.5 mg QID）在 Bar-On 2026 前瞻性凝血研究中仍令 100% 受试者游离蛋白 S 抗原中位下降 `-22%`，不能视为“零首过/免血栓”；④ 舌下 BID 12h 谷值天然仅为全天均值的约 1/3–1/2，切忌误将 12h 低谷当作全天暴露不足而盲目翻倍加量；⑤ 低 BMI 高 SHBG 压低游离 E2、高 E1 诱发部分免疫法（如 Beckman Access Sensitive）高达 `-40%` 假低偏倚，以及低体重口服/高吞咽压低 IGF-1 与骨折风险，均需结合临床与规范谷值检测（优先 LC-MS/MS）综合判断。
+3. **饱和黏膜分配、偏颊含 EV 糖衣折减与慢相胃肠吸收**：
+   - `f_muc(theta) = 0.095 * theta / (theta + 0.13)`（偏颊含 EV 糖衣片乘以 `evMucosalFactor = 0.74` 反映高亲脂低水溶性与糖衣流涎吞咽折减），快支路 `kaFastE2 = 2.20/h`（`Tmax ≈ 23 min`）、`kaFastEV = 1.65/h` + `kHydEV = 4.2/h`（`Tmax ≈ 46 min`）；吞咽支路 `kLagGut = 0.35/h` → `kaGutE2 = 0.18/h` / `kaGutEV = 0.13/h`，结合 `oralDirectFraction = 0.42` + `firstPassE1Share = 0.048` + `firstPassConjShare = 0.52`。
 4. **关键临床锚点对照数值（标准含服档 `theta = 0.11` 与纯吞咽 `theta = 0`）**：
-   - `57 kg` 1 mg EV 纯吞咽（对照 2024 中国 BE）：`Cmax = 20.4 pg/mL`（`Tmax = 8.55 h`）、`24h = 9.4 pg/mL`、`AUC_0-∞ = 527 pg·h/mL`、终末 $t_{1/2} = 14.6\text{ h}$。
-   - `60.3 kg` 2 mg EV q24h 纯吞咽稳态（对照泰国 `iFACT`）：`Cmax = 55.4 pg/mL`、`Cmin (24h) = 25.6 pg/mL`。
-   - 单剂 1 mg EV 舌下（标准档）：`47.5 kg` 峰值 `234.5`、`4h = 91.1`、`8h = 45.3`、`24h = 10.8 pg/mL`；`65 kg` 峰值 `179.2`、`4h = 71.0`、`8h = 36.7`、`24h = 8.6 pg/mL`；`77.3 kg` 峰值 `154.5`、`24h = 7.5 pg/mL`。
-   - 单剂 1 mg 纯 E2 舌下（`70 kg`）：日常档 `143.7 pg/mL`（`30 min`）、标准档 `278.5 pg/mL`（`4h = 93.5`、`8h = 48.7`、`12h = 29.2`、`24h = 9.9 pg/mL`）、严格档 `352.4 pg/mL`；各档位 24h 均收敛于 `9.9 pg/mL`。
-   - 稳态多频次 4 mg/天 EV（`65 kg` 标准档）谷值：QD `48.4` / BID `82.2` / TID `103.0` / QID `117.1 pg/mL`；`47.5 kg` 2 mg BID 峰值 `281.6` / 均值 `116.1` / 谷值 `50.3 pg/mL`。
+   - `57 kg` 1 mg EV 纯吞咽（对照 2024 中国 BE）：`Cmax = 19.8 pg/mL`（`Tmax = 8.0 h`）、`24h = 9.4 pg/mL`、`AUC_0-∞ = 526 pg·h/mL`、慢相特征 $t_{1/2} = 14.1\text{ h}$（`70 kg` 为 `14.8 h`）。
+   - `60.3 kg` 2 mg EV q24h 纯吞咽稳态（对照泰国 `iFACT`）：`Cmax = 54.7 pg/mL`、`Cmin (24h) = 25.7 pg/mL`。
+   - 单剂 1 mg 纯 E2 舌下（`65 kg` / `70 kg`）：日常档 `1h = 162 / 153 pg/mL`（对照 Doll 2022 首个 1h 实测 `144`）、标准档 `23 min` 峰值 `516 / 484 pg/mL`（`0.5h = 498 / 467`，对照 Price 1997 `≤1h: 451`）、`4h = 67.3 / 63.7`、`24h` 各档位均收敛于 `9.5–9.7 / 9.0–9.1 pg/mL`。
+   - 单剂 1 mg EV 偏颊含（标准档）：`47.5 kg` 峰值 `281.8`（`46 min`）、`2h = 129.1`、`4h = 56.3`、`8h = 30.3`、`24h = 10.7 pg/mL`；`65 kg` 峰值 `217.5`、`4h = 44.5`、`24h = 8.3 pg/mL`；`77.3 kg` 峰值 `188.4`、`24h = 7.3 pg/mL`。
+   - 稳态 `1 mg EV BID`（2 mg/天，标准档）：`47.5 kg` 峰值 `324.6` / 24h 均值 `101.1` / `4h = 91.8` / 12h 谷值 `44.8 pg/mL`（峰谷比 `7.25×`）；`70 kg` 峰值 `237.2` / 均值 `75.6` / `4h = 69.0` / 谷值 `34.1 pg/mL`（`6.96×`）；`77.3 kg` 峰值 `218.8` / 均值 `70.2` / 谷值 `31.8 pg/mL`。
+   - 稳态高频与 RCT 对照：Yaish 2023 `0.5 mg` E2 QID（`70 kg` 标准档）`6h` 谷值 `58.1 pg/mL`（实测 `55.7`）；Cortez 2024 TREAT `6.2 mg/d` E2 QD（`77.3 kg`）`24h` 谷值 `75.3 pg/mL`（实测含基线 `95.3`）。
 
 历史字符串 `sublingualNew` 是兼容读入的别名，在本地加载、导入、云合并、计划、库存、模板、快捷记录和分享读写时转换为 `sublingual`。同一 ID 的不同别名不被视为两条用药记录；不同 ID 的真实记录全部保留。转换是幂等的，不对云端历史 JSON 或加密备份运行破坏性 SQL 迁移，后续保存/导出使用统一名称。开启云同步后，含旧别名的最新快照会安全另存为统一名称，后续同步不重复触发迁移；历史备份继续兼容读取。模型比较不表示三种模型均已完成临床验证。
 
