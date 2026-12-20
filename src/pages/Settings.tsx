@@ -101,7 +101,7 @@ const SublingualModelPicker: React.FC<{
             <div
                 role="radiogroup"
                 aria-labelledby={`${id}-label`}
-                aria-describedby={`${id}-description ${id}-experimental`}
+                aria-describedby={`${id}-description`}
                 className="mt-3 grid grid-cols-2 gap-1 rounded-[var(--radius-md)] bg-[var(--surface-muted)] p-1 sm:grid-cols-4"
             >
                 {SUBLINGUAL_MODELS.map(model => (
@@ -121,7 +121,6 @@ const SublingualModelPicker: React.FC<{
                 ))}
             </div>
             <p id={`${id}-description`} className={`mt-2 text-xs leading-relaxed ${muted}`}>{t('settings.sublingual_model_desc')}</p>
-            <p id={`${id}-experimental`} className={`mt-1 text-xs leading-relaxed ${muted}`}>{t('settings.sublingual_model.4hcEXP_desc')}</p>
         </div>
     );
 };

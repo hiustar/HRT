@@ -63,7 +63,6 @@ test('settings offers four models with 4hcEXP as an opt-in between weight and pa
     const group = view.getByRole('radiogroup', { name: t('settings.sublingual_model') });
     assert.deepEqual(view.getAllByRole('radio').map(o => o.value), ['legacy', 'new', 'metabolite', '4hcEXP']);
     assert.equal(view.getByRole('radio', { checked: true }).value, 'metabolite');
-    assert.ok(view.getByText(t('settings.sublingual_model.4hcEXP_desc')));
     const weight = view.getByRole('button', { name: /体重.*70 kg/ });
     const params = view.getByRole('button', { name: /编辑参数/ });
     assert.ok(weight.compareDocumentPosition(group) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
@@ -115,10 +114,12 @@ test('transparency distinguishes a failed request from zero counts and can retry
 test('every language supplies the complete model selector without legacy route names', () => {
     assert.equal(TRANSLATIONS.tr['settings.sublingual_model'], 'Dil altı modeli');
     for (const [lang, pack] of Object.entries(TRANSLATIONS)) {
-        for (const key of ['settings.sublingual_model', 'settings.sublingual_model_desc', 'settings.sublingual_model.4hcEXP_desc', 'sl.4hcEXP_note',
+        for (const key of ['settings.sublingual_model', 'settings.sublingual_model_desc',
             ...['legacy', 'new', 'metabolite', '4hcEXP'].map(m => `settings.sublingual_model.${m}`)]) {
             assert.ok(pack[key]?.length > 1, `${lang}: missing ${key}`);
         }
+        assert.equal(pack['settings.sublingual_model.4hcEXP_desc'], undefined, `${lang}: unexpected 4hcEXP_desc`);
+        assert.equal(pack['sl.4hcEXP_note'], undefined, `${lang}: unexpected sl.4hcEXP_note`);
         if (pack['route.sublingualNew']) assert.equal(pack['route.sublingualNew'], pack['route.sublingual']);
     }
 });
@@ -171,7 +172,7 @@ test('worker accepts historical sublingual shares and persists only the canonica
     assert.match(sanitizeShareSnapshot({ ...raw, events: [{ ...event, route: 'unknown-route' }] }).error, /route/);
 });
 
-test('sublingual dose fields display model-specific notes for 4hcEXP and metabolite', () => {
+test('sublingual dose fields keep notes only on metabolite without adding extra 4hcEXP text', () => {
     const baseProps = {
         ester: Ester.EV, rawDose: '2', e2Dose: '1.528',
         onRawChange() {}, onE2Change() {},
@@ -182,8 +183,7 @@ test('sublingual dose fields display model-specific notes for 4hcEXP and metabol
     try {
         applyPKOverrides({ ...DEFAULT_PK_PARAMS, sublingualModel: '4hcEXP' });
         const v4 = render(React.createElement(SublingualFields, baseProps));
-        assert.ok(v4.getByText(t('sl.4hcEXP_note')));
-        assert.ok(v4.getByText(t('sl.new_ev_note')));
+        assert.equal(v4.queryByRole('note'), null);
         cleanup();
 
         applyPKOverrides({ ...DEFAULT_PK_PARAMS, sublingualModel: 'metabolite' });

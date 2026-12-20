@@ -384,7 +384,7 @@ test('all seven language packs disclose uncertain return priors; controls have l
     const { code } = await transform(translations, { loader: 'ts', format: 'esm', target: 'es2022' });
     const { TRANSLATIONS: tr } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
     for (const lang of ['zh', 'en', 'zh-TW', 'yue', 'ja', 'ko', 'tr']) {
-        for (const key of ['sl.new_model_note', 'sl.new_ev_note', 'sl.metabolite_note', 'sl.4hcEXP_note']) assert.ok(tr[lang][key]?.length > 20, `${lang}/${key}`);
+        for (const key of ['sl.new_model_note', 'sl.new_ev_note', 'sl.metabolite_note']) assert.ok(tr[lang][key]?.length > 20, `${lang}/${key}`);
         for (const key of ['pk.e2_recycle_strength', 'pk.e2_sulfate_halfLifeH'])
             assert.ok((tr[lang][key] || (lang === 'yue' && tr['zh-TW'][key]))?.length > 3, `${lang}/${key}`);
     }
